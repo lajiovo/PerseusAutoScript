@@ -165,6 +165,9 @@ cpurls = []
 # 目标转发的基础地址
 TARGET_BASE_URL = "http://127.0.0.1:25567/bot"
 
+# /status/config专用
+SYSTEMSTATUSCONFIG = None
+
 def parse_bool(val):
     if isinstance(val, bool):
         return val
@@ -577,7 +580,7 @@ def _runtime_persistence_loop():
             print(f"⚠️ 运行时长持久化线程异常: {e}")
         if main_enabled:
             try:
-                zMainLoopApi.schedule_check()
+                zMainLoopApi.schedule_check(zMainLoopApi.MYSCHEDULE)
                 logger.info("⏱ 日程检查完成")
             except Exception as e:
                 logger.error(f"⚠️ 日程检查异常: {e}")
@@ -772,7 +775,132 @@ def get_status_response(stats=None, bot_stats=None):
 
     return format_response(response_data, 200)
 
-@app.route("/main/stats/get", methods=["GET"])
+
+def get_system_status_config() -> dict:
+    """返回系统状态及统计信息配置。"""
+
+    # 通用状态显示
+    COMMON_STATUS = {
+        "checking": "🟡 检查中",
+        "no_data": "⚠ 无数据",
+        "unknown": "⚠ 未知",
+    }
+
+    # 不同类型对应的 True / False 显示逻辑
+    TYPE_CONFIG = {
+        "running": {
+            True: "🟢 运行中",
+            False: "🔴 已停止",
+        },
+        "enabled": {
+            True: "🟢 已启用",
+            False: "🔴 已禁用",
+        },
+        "paused": {
+            True: "🔴 已暂停",
+            False: "🟢 正常",
+        },
+        "process": {
+            True: "🟢 正在运行",
+            False: "⚪ 未运行",
+        }
+    }
+
+    # 状态参数配置
+    status_config = {
+        "handlepush": {
+            "name": "HandlePush",
+            "type": "enabled",
+        },
+        "mumu_running": {
+            "name": "MuMu状态",
+            "type": "process",
+        },
+        "alas_running": {
+            "name": "Alas状态",
+            "type": "process",
+        },
+        "force_stop": {
+            "name": "ForceStop 状态",
+            "type": "paused",
+        },
+        "bot_running": {
+            "name": "Bot 状态",
+            "type": "process",
+        },
+        "qbot_stop": {
+            "name": "QBotStop 状态",
+            "type": "paused",
+        },
+        "scheduleon": {
+            "name": "Schedule 状态",
+            "type": "enabled",
+        },
+        "schedulestop": {
+            "name": "ScheduleStop 状态",
+            "type": "paused",
+        },
+    }
+
+    # 统计参数配置
+    statistics_config = {
+        "auto_check_count": {
+            "name": "自动化检查次数",
+            "unit": "次",
+            "source": "zOnepush",
+        },
+        "push_handle_count": {
+            "name": "Push处理次数",
+            "unit": "次",
+            "source": "zOnepush",
+        },
+        "total_runtime_hours": {
+            "name": "累计运行时长",
+            "unit": "小时",
+            "source": "zOnepush",
+        },
+        "total_messages": {
+            "name": "Bot消息总通量",
+            "unit": "条",
+            "source": "qbot",
+        },
+        "reply_count": {
+            "name": "Bot消息输出",
+            "unit": "条",
+            "source": "qbot",
+        },
+        "processed_count": {
+            "name": "Bot处理指令",
+            "unit": "条",
+            "source": "qbot",
+        },
+        "active_groups_count": {
+            "name": "活跃群聊数",
+            "unit": "个",
+            "source": "qbot",
+        },
+    }
+
+    return {
+        "COMMON_STATUS": COMMON_STATUS,
+        "TYPE_CONFIG": TYPE_CONFIG,
+        "status_config": status_config,
+        "statistics_config": statistics_config,
+    }
+
+@app.route("/stats/config", methods=["GET","POST"])
+@app.route("/main/stats/config", methods=["GET","POST"])
+def handle_status_config_get():
+    global SYSTEMSTATUSCONFIG
+    if not SYSTEMSTATUSCONFIG :
+        SYSTEMSTATUSCONFIG = get_system_status_config()
+    return format_response({
+            "status": "ok",
+            "config": SYSTEMSTATUSCONFIG
+        }, 200) 
+
+@app.route("/stats/get", methods=["GET","POST"])
+@app.route("/main/stats/get", methods=["GET","POST"])
 def handle_main_stats_get():
     """返回 zOnepush 自身统计数据，并尝试请求本地运行的 QBot (/bot/status/get 或 /bot/api/stats) 聚合完整统计信息"""
     stats = zMainLoopApi.load_stats()
@@ -1158,42 +1286,6 @@ def handle_get_ip():
             pass
     return format_response({"ip": ip}, 200)
 
-@app.route("/main/pwupdate", methods=["GET", "POST"])
-@app.route("/pwupdate", methods=["GET", "POST"])
-def run_screeen_shot():
-    def task():
-        try:
-            response = zPlaywrightNew.main([
-                "instance",
-                "get_resources",
-                "get_tasks",
-                "get_screenshot"
-            ])
-            print(f"PWUPDATE 执行完成: {response}")
-            PerseusNotifyMsg("PWUPDATE 执行完成",response)
-        except Exception as e:
-            print(f"PWUPDATE 执行异常: {e}")
-
-    try:
-        thread = threading.Thread(
-            target=task,
-            daemon=True,
-            name="PWUpdateThread"
-        )
-        thread.start()
-
-        return format_response({
-            "status": "ok",
-            "message": "任务已提交至后台线程"
-        }, 200)
-
-    except Exception as e:
-        return format_response({
-            "status": "error",
-            "message": str(e)
-        }, 200)
-
-
 @app.route("/servercache/<path:filepath>", methods=["GET"])
 def serve_servercache(filepath):
     """直接提供 servercache 下文件静态访问"""
@@ -1569,7 +1661,7 @@ def main():
     request_admin_privileges(max_retries=5)
     kill_port_process(LISTEN_PORT)
     if main_enabled:
-        if zMainLoopApi.schedule_check():
+        if zMainLoopApi.schedule_check(zMainLoopApi.MYSCHEDULE):
             zMainLoopApi.HANDLEPUSH = True
             zMainLoopApi.start_alas_mumu_check_timer()
         else:

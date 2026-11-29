@@ -225,7 +225,7 @@ def enter_standby():
     except Exception as e:
         logger.error("兜底窗口隐藏失败: {}", e)
 
-def schedule_check(time_ranges=["09:00-12:00", "16:00-18:30"]):
+def schedule_check(time_ranges=MYSCHEDULE):
     """
     时间调度判定
 
@@ -451,3 +451,30 @@ def handle_run():
     run_result = handlerun(req_data)
     PerseusNotifyMsg(str(run_result),"")
     return format_response(run_result, 200)
+
+@main_loop_bp.route("/sch/start", methods=["GET", "POST"])
+@main_loop_bp.route("/main/sch/start", methods=["GET", "POST"])
+def handle_schedule_start():
+    global SCHEDULEON
+
+    SCHEDULEON = True
+    schedule_check(MYSCHEDULE)
+
+    return format_response({
+        "status": "ok",
+        "message": "定时调度已启用"
+    }, 200)
+
+
+@main_loop_bp.route("/sch/stop", methods=["GET", "POST"])
+@main_loop_bp.route("/main/sch/stop", methods=["GET", "POST"])
+def handle_schedule_stop():
+    global SCHEDULEON
+
+    SCHEDULEON = False
+    schedule_check(MYSCHEDULE)
+
+    return format_response({
+        "status": "ok",
+        "message": "定时调度已停止"
+    }, 200)
