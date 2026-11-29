@@ -802,7 +802,7 @@ def get_system_status_config() -> dict:
         },
         "process": {
             True: "🟢 正在运行",
-            False: "⚪ 未运行",
+            False: "🔴 未运行",
         }
     }
 

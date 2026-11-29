@@ -61,70 +61,26 @@
     <!-- Main Grid Content -->
     <main class="max-w-7xl w-full mx-auto space-y-6 flex-grow">
         
-        <!-- Row 1: Core Process Status Indicators (HandlePush, MuMu, Alas) -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <!-- Row 1: Core Process Status Indicators (Dynamic) -->
+        <div id="dynamicStatusContainer" class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">HandlePush 状态</span>
-                <span id="svHandlepush" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
-            </div>
-            <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">MuMu 进程状态</span>
-                <span id="svMumu" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
-            </div>
-            <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">Alas 进程状态</span>
-                <span id="svAlas" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
-            </div>
-            <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">ForceStop 状态</span>
-                <span id="svForcestop" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
-            </div>
-            <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">QBot 状态</span>
-                <span id="svQbot" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
-            </div>
-            <div class="glass-panel p-4 rounded-xl flex items-center justify-between">
-                <span class="text-xs text-slate-400 font-medium">QBotStop 状态</span>
-                <span id="svQbotstop" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
+                <span class="text-xs text-slate-400 font-medium">系统服务状态</span>
+                <span class="text-xs font-bold px-2.5 py-1 rounded bg-slate-800 text-slate-300">检查中...</span>
             </div>
         </div>
 
-        <!-- Row 2: Comprehensive Stats Panel -->
+        <!-- Row 2: Comprehensive Stats Panel (Dynamic) -->
         <div class="glass-panel p-5 rounded-2xl">
             <div class="flex items-center justify-between mb-4 pb-2 border-b border-slate-800">
                 <h3 class="font-bold text-sm text-indigo-400 flex items-center gap-2">
-                    <i class="fa-solid fa-chart-pie"></i> 综合统计监控（zOnepush & QBot）
+                    <i class="fa-solid fa-chart-pie"></i> 综合统计监控
                 </h3>
                 <span id="statsUpdatedTime" class="text-[10px] text-slate-400 font-mono">实时更新中</span>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
+            <div id="dynamicStatisticsContainer" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
                 <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">自动化检查次数</div>
-                    <div id="statAutoCheck" class="font-bold text-indigo-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">Push处理次数</div>
-                    <div id="statPushCount" class="font-bold text-emerald-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">累计运行时长</div>
-                    <div id="statRuntime" class="font-bold text-purple-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">Bot消息总通量</div>
-                    <div id="statBotTotalMsg" class="font-bold text-cyan-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">Bot回复量</div>
-                    <div id="statBotReply" class="font-bold text-blue-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">Bot处理指令</div>
-                    <div id="statBotHandle" class="font-bold text-amber-400 text-sm">--</div>
-                </div>
-                <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
-                    <div class="text-[10px] text-slate-400 mb-1">活跃群聊数</div>
-                    <div id="statBotGroups" class="font-bold text-pink-400 text-sm">--</div>
+                    <div class="text-[10px] text-slate-400 mb-1">统计加载中</div>
+                    <div class="font-bold text-indigo-400 text-sm">--</div>
                 </div>
             </div>
         </div>
@@ -184,6 +140,7 @@
     </main>
 
     <!-- Script -->
+    <script src="status_loader.js"></script>
     <script src="status.js"></script>
     <script src="/main/sakana-loader.js"></script>
 </body>

@@ -378,74 +378,24 @@ async function initNavigation() {
 
                             <!-- 状态指示网格 -->
                             <div id="indexServiceStatus" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-                                <!-- HandlePush 状态 -->
                                 <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">HandlePush 状态</span>
-                                    <span id="indexSvHandlepush" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
-                                </div>
-                                <!-- MuMu 进程状态 -->
-                                <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">MuMu 进程状态</span>
-                                    <span id="indexSvMumu" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
-                                </div>
-                                <!-- Alas 进程状态 -->
-                                <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">Alas 进程状态</span>
-                                    <span id="indexSvAlas" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
-                                </div>
-                                <!-- ForceStop 状态 -->
-                                <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">ForceStop 状态</span>
-                                    <span id="indexSvForcestop" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
-                                </div>
-                                <!-- QBot 状态 -->
-                                <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">QBot 状态</span>
-                                    <span id="indexSvQbot" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
-                                </div>
-                                <!-- QBotStop 状态 -->
-                                <div class="bg-slate-100/60 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex items-center justify-between">
-                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">QBotStop 状态</span>
-                                    <span id="indexSvQbotstop" class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
+                                    <span class="text-xs text-slate-500 dark:text-slate-400 font-medium">系统服务状态</span>
+                                    <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">检查中...</span>
                                 </div>
                             </div>
 
-                            <!-- 综合统计面板（zOnepush 与 QBot） -->
+                            <!-- 综合统计面板 (Dynamic) -->
                             <div class="bg-slate-100/50 dark:bg-slate-900/50 p-4 rounded-xl border border-indigo-500/20 mb-4">
                                 <div class="flex items-center justify-between mb-3 pb-2 border-b border-slate-200/60 dark:border-slate-800/80">
                                     <h4 class="font-bold text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-                                        <i class="fa-solid fa-chart-line"></i> 综合统计监控（zOnepush & QBot）
+                                        <i class="fa-solid fa-chart-line"></i> 综合统计监控
                                     </h4>
                                     <span id="statsUpdatedTime" class="text-[10px] text-slate-400 font-mono">实时更新中</span>
                                 </div>
-                                <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
+                                <div id="indexStatisticsContainer" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
                                     <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">自动化检查次数</div>
-                                        <div id="statAutoCheck" class="font-bold text-indigo-600 dark:text-indigo-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">Push处理次数</div>
-                                        <div id="statPushCount" class="font-bold text-emerald-600 dark:text-emerald-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">累计运行时长</div>
-                                        <div id="statRuntime" class="font-bold text-purple-600 dark:text-purple-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">Bot消息总通量</div>
-                                        <div id="statBotTotalMsg" class="font-bold text-cyan-600 dark:text-cyan-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">Bot回复量</div>
-                                        <div id="statBotReply" class="font-bold text-blue-600 dark:text-blue-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">Bot处理指令</div>
-                                        <div id="statBotHandle" class="font-bold text-amber-600 dark:text-amber-400 text-sm">--</div>
-                                    </div>
-                                    <div class="bg-white/70 dark:bg-slate-800/70 p-2.5 rounded-lg border border-slate-200/50 dark:border-slate-700/50">
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">活跃群聊数</div>
-                                        <div id="statBotGroups" class="font-bold text-pink-600 dark:text-pink-400 text-sm">--</div>
+                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 mb-1">统计加载中</div>
+                                        <div class="font-bold text-indigo-600 dark:text-indigo-400 text-sm">--</div>
                                     </div>
                                 </div>
                             </div>
@@ -541,103 +491,50 @@ initTheme();
 applyTargetMode();
 initNavigation();
 
-// --- 6. Load System Status and Dashboard on Index ---
-async function loadIndexSystemStatusAndDashboard() {
+// 全局缓存配置数据（首页）
+let indexStatusConfigCache = null;
+
+async function fetchIndexStatusConfig() {
+    if (indexStatusConfigCache) return indexStatusConfigCache;
     try {
-        try {
-            const statsRes = await fetch('/main/stats/get');
-            if (statsRes.ok) {
-                const statsJson = await statsRes.json();
-                const sData = statsJson.data || statsJson;
-                const zStats = sData.zOnepush || {};
-                const bStats = sData.qbot || {};
-
-                const autoCheckEl = document.getElementById('statAutoCheck') || document.querySelector('#section-status #statAutoCheck');
-                const pushCountEl = document.getElementById('statPushCount') || document.querySelector('#section-status #statPushCount');
-                const runtimeEl = document.getElementById('statRuntime') || document.querySelector('#section-status #statRuntime');
-                const botTotalMsgEl = document.getElementById('statBotTotalMsg') || document.querySelector('#section-status #statBotTotalMsg');
-                const botReplyEl = document.getElementById('statBotReply') || document.querySelector('#section-status #statBotReply');
-                const botHandleEl = document.getElementById('statBotHandle') || document.querySelector('#section-status #statBotHandle');
-                const botGroupsEl = document.getElementById('statBotGroups') || document.querySelector('#section-status #statBotGroups');
-
-                if (autoCheckEl) autoCheckEl.textContent = (zStats.auto_check_count || 0) + ' 次';
-                if (pushCountEl) pushCountEl.textContent = (zStats.push_handle_count || 0) + ' 次';
-                
-                if (runtimeEl) {
-                    const hours = zStats.total_runtime_hours || 0;
-                    runtimeEl.textContent = hours >= 1 ? hours + ' 小时' : Math.round((zStats.total_runtime_seconds || 0) / 60) + ' 分钟';
-                }
-
-                if (bStats.status === 'success' || bStats.total_messages !== undefined) {
-                    if (botTotalMsgEl) botTotalMsgEl.textContent = (bStats.total_messages || 0) + ' 条';
-                    if (botReplyEl) botReplyEl.textContent = (bStats.reply_count || 0) + ' 条';
-                    if (botHandleEl) botHandleEl.textContent = (bStats.processed_count || 0) + ' 次';
-                    if (botGroupsEl) botGroupsEl.textContent = (bStats.active_groups_count || 0) + ' 个';
-                } else {
-                    if (botTotalMsgEl) botTotalMsgEl.textContent = '离线';
-                    if (botReplyEl) botReplyEl.textContent = '离线';
-                    if (botHandleEl) botHandleEl.textContent = '离线';
-                    if (botGroupsEl) botGroupsEl.textContent = '离线';
-                }
+        const res = await fetch('/main/stats/config');
+        if (res.ok) {
+            const json = await res.json();
+            if (json.status === 'ok' && json.config) {
+                indexStatusConfigCache = json.config;
+                return indexStatusConfigCache;
             }
-        } catch (eStats) {
-            console.error('加载综合统计数据失败:', eStats);
-        }
-
-        try {
-            // 1. 获取 /main/stats/get 状态
-            const svRes = await fetch('/main/stats/get');
-            if (svRes.ok) {
-                const svData = await svRes.json();
-                const data = svData.data || svData;
-                
-                const hpEl = document.getElementById('indexSvHandlepush');
-                const mumuEl = document.getElementById('indexSvMumu');
-                const alasEl = document.getElementById('indexSvAlas');
-                const fsEl = document.getElementById('indexSvForcestop');
-                const qbotEl = document.getElementById('indexSvQbot');
-                const qbotStopEl = document.getElementById('indexSvQbotstop');
-
-                if (hpEl) {
-                    const active = data.handlepush !== undefined ? data.handlepush : true;
-                    hpEl.textContent = active ? '🟢 运行中' : '🔴 已暂停';
-                    hpEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300';
-                }
-                if (mumuEl) {
-                    const active = data.mumu_running !== undefined ? data.mumu_running : true;
-                    mumuEl.textContent = active ? '🟢 运行中' : '⚪ 未运行';
-                    mumuEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
-                }
-                if (alasEl) {
-                    const active = data.alas_running !== undefined ? data.alas_running : true;
-                    alasEl.textContent = active ? '🟢 运行中' : '⚪ 未运行';
-                    alasEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
-                }
-                if (fsEl) {
-                    // force_stop 为 true 时代表停止，因此取反作为激活状态
-                    const active = data.force_stop !== undefined ? !data.force_stop : true;
-                    fsEl.textContent = active ? '🟢 正常' : '🔴 已强制停止';
-                    fsEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300';
-                }
-                if (qbotEl) {
-                    const active = data.bot_running !== undefined ? data.bot_running : true;
-                    qbotEl.textContent = active ? '🟢 运行中' : '⚪ 未运行';
-                    qbotEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
-                }
-                if (qbotStopEl) {
-                    // qbot_stop 为 true 时代表停止，因此取反作为激活状态
-                    const active = data.qbot_stop !== undefined ? !data.qbot_stop : true;
-                    qbotStopEl.textContent = active ? '🟢 正常' : '🔴 已停止';
-                    qbotStopEl.className = active ? 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'text-xs font-bold px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300';
-                }
-            }
-        } catch (eSv) {
-            console.error('加载系统状态失败:', eSv);
         }
     } catch (e) {
-        console.error('加载首页系统状态失败:', e);
+        console.error('获取首页状态配置失败:', e);
+    }
+    return null;
+}
+
+// 颜色自动分配方案（首页）
+const INDEX_PALETTE_THEMES = [
+    { text: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-purple-600 dark:text-purple-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-cyan-600 dark:text-cyan-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-blue-600 dark:text-blue-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-amber-600 dark:text-amber-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' },
+    { text: 'text-pink-600 dark:text-pink-400', bg: 'bg-white/70 dark:bg-slate-800/70', border: 'border-slate-200/50 dark:border-slate-700/50' }
+];
+
+// --- 6. Load System Status and Dashboard on Index ---
+async function loadIndexSystemStatusAndDashboard() {
+    if (typeof loadUnifiedStatusAndStats === 'function') {
+        await loadUnifiedStatusAndStats({
+            serviceContainerId: 'indexServiceStatus',
+            statsContainerId: 'indexStatisticsContainer',
+            badgeStyleMode: 'index'
+        });
     }
 }
 
 loadIndexSystemStatusAndDashboard();
+// 每隔5秒自动刷新
+setInterval(loadIndexSystemStatusAndDashboard, 5000);
+
 setInterval(loadIndexSystemStatusAndDashboard, 10000);
