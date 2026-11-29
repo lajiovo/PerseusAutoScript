@@ -723,6 +723,55 @@ def parse_pushlog_span(span):
         return n, n
     return None, None
 
+# 为/ping和/status而生的函数
+def get_status_response(stats=None, bot_stats=None):
+    # 获取 QBot 停止状态
+    qbotstop = zQbotApi.QBOTSTOP if qbot_enableed else True
+
+    # 公共状态数据
+    response_data = {
+        "status": "ok",
+        "bot_running": is_bot_online(),
+        "qbot_stop": qbotstop
+    }
+
+    if stats :
+        response_data["zOnepush"] = {
+            "auto_check_count": stats["auto_check_count"],
+            "push_handle_count": stats["push_handle_count"],
+            "total_runtime_seconds": stats["total_runtime_seconds"],
+            "total_runtime_hours": round(
+                stats["total_runtime_seconds"] / 3600.0, 2
+            )
+        }
+        
+    if bot_stats :
+        response_data["qbot"] = bot_stats
+
+    # 主程序未启用时，返回默认停止状态
+    if not main_enabled:
+        response_data.update({
+            "handlepush": False,
+            "mumu_running": False,
+            "alas_running": False,
+            "force_stop": True,
+            "schedulestop": False,
+            "scheduleon": False
+        })
+
+    else:
+        # 主程序启用时，获取实时状态
+        response_data.update({
+            "handlepush": zMainLoopApi.HANDLEPUSH,
+            "mumu_running": zMumu.is_mumu_running(),
+            "alas_running": zAlas.is_process_running(),
+            "force_stop": zMainLoopApi.FORCESTOP,
+            "schedulestop": zMainLoopApi.SCHEDULESTOP,
+            "scheduleon": zMainLoopApi.SCHEDULEON
+        })
+
+    return format_response(response_data, 200)
+
 @app.route("/main/stats/get", methods=["GET"])
 def handle_main_stats_get():
     """返回 zOnepush 自身统计数据，并尝试请求本地运行的 QBot (/bot/status/get 或 /bot/api/stats) 聚合完整统计信息"""
@@ -750,48 +799,7 @@ def handle_main_stats_get():
                         bot_stats = bot_data.get("data")
         except Exception:
             pass
-    if qbot_enableed :
-        qbotstop = zQbotApi.QBOTSTOP
-    else:
-        qbotstop = True
-    if not main_enabled :
-        return format_response({
-            "status": "ok",
-            "handlepush": False,
-            "mumu_running": False,
-            "alas_running": False,
-            "bot_running":is_bot_online(),
-            "force_stop": True,
-            "qbot_stop": qbotstop,
-            "schedulestop":False,
-            "scheduleon":False,
-            "zOnepush": {
-                "auto_check_count": stats["auto_check_count"],
-                "push_handle_count": stats["push_handle_count"],
-                "total_runtime_seconds": stats["total_runtime_seconds"],
-                "total_runtime_hours": round(stats["total_runtime_seconds"] / 3600.0, 2)
-            },
-            "qbot": bot_stats
-        }, 200)
-
-    return format_response({
-        "status": "ok",
-        "handlepush": zMainLoopApi.HANDLEPUSH,
-        "mumu_running": zMumu.is_mumu_running(),
-        "alas_running": zAlas.is_process_running(),
-        "bot_running":is_bot_online(),
-        "force_stop": zMainLoopApi.FORCESTOP,
-        "qbot_stop": qbotstop,
-        "schedulestop":zMainLoopApi.SCHEDULESTOP,
-        "scheduleon":zMainLoopApi.SCHEDULEON,
-        "zOnepush": {
-            "auto_check_count": stats["auto_check_count"],
-            "push_handle_count": stats["push_handle_count"],
-            "total_runtime_seconds": stats["total_runtime_seconds"],
-            "total_runtime_hours": round(stats["total_runtime_seconds"] / 3600.0, 2)
-        },
-        "qbot": bot_stats
-    }, 200)
+    return get_status_response(stats,bot_stats)
 
 # ==================== 剪切板缓存与文件管理 (servercache/clipboard) ====================
 
@@ -1130,36 +1138,7 @@ def handle_pushlog_get(level, span):
 @app.route("/ping", methods=["GET", "POST"])
 @app.route("/main/ping", methods=["GET", "POST"])
 def handle_ping():
-    ap_enabled = False
-    try:
-        if 'is_bp_enabled' in globals():
-            main_enabled = is_bp_enabled("main_loop_bp")
-    except Exception:
-        pass
-
-    if qbot_enableed :
-        qbotstop = zQbotApi.QBOTSTOP
-    else:
-        qbotstop = True
-
-    if not main_enabled :
-        return format_response({
-            "handlepush": False,
-            "mumu_running": False,
-            "alas_running": False,
-            "bot_running": is_bot_online(),
-            "force_stop": True,
-            "qbot_stop": qbotstop
-        }, 200)
-
-    return format_response({
-        "handlepush": zMainLoopApi.HANDLEPUSH,
-        "mumu_running": zMumu.is_mumu_running(),
-        "alas_running": zAlas.is_process_running(),
-        "bot_running": is_bot_online(),
-        "force_stop": zMainLoopApi.FORCESTOP,
-        "qbot_stop": qbotstop
-    }, 200)
+    return get_status_response()
 
 @app.route("/getip", methods=["GET"])
 @app.route("/main/getip", methods=["GET"])
