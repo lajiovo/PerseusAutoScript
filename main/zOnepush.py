@@ -26,7 +26,6 @@ import zCpolar
 from zLK import crawl_lightnovel_to_epub
 from zConfig import get_config
 import zPlaywrightNew
-from random import randint
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
@@ -166,82 +165,6 @@ cpurls = []
 # 目标转发的基础地址
 TARGET_BASE_URL = "http://127.0.0.1:25567/bot"
 
-# 关于计划任务
-SCHEDULESTOP = False
-MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
-def schedule_check(time_ranges=["09:00-12:00", "16:00-18:30"]):
-    """
-    时间调度判定
-
-    time_ranges 示例：
-    ["09:00-12:00", "16:00-18:30"]
-
-    根据 SCHEDULESTOP 和 HANDLEPUSH 状态分支。
-    """
-    global SCHEDULESTOP
-
-    debug_id  = randint(1,100)
-    # debug
-    logger.info(f"👇id:{debug_id},sche:{SCHEDULESTOP},push:{zMainLoopApi.HANDLEPUSH}")
-
-    now = datetime.datetime.now().time()
-    current_minutes = now.hour * 60 + now.minute
-
-    # 判断当前时间是否命中任意时间段
-    time_matched = False
-
-    for time_range in time_ranges:
-        try:
-            start_str, end_str = time_range.split("-")
-
-            start_hour, start_minute = map(int, start_str.split(":"))
-            end_hour, end_minute = map(int, end_str.split(":"))
-
-            start = start_hour * 60 + start_minute
-            end = end_hour * 60 + end_minute
-
-            if start <= end:
-                matched = start <= current_minutes <= end
-            else:
-                # 支持跨午夜，例如 23:00-02:00
-                matched = current_minutes >= start or current_minutes <= end
-
-            if matched:
-                time_matched = True
-                break
-
-        except (ValueError, AttributeError):
-            continue
-
-    # 状态判定
-    if SCHEDULESTOP is True:
-        if zMainLoopApi.HANDLEPUSH is False:
-            if time_matched:
-                try:
-                    zMainLoopApi.HANDLEPUSH=True
-                    zMainLoopApi.start_alas_mumu_check_timer()
-                    SCHEDULESTOP = False
-                    logger.success("Schedule start success")
-                except Exception as e:
-                    logger.error(f"❌Schedule start error: {e}")
-        else:
-            SCHEDULESTOP = False
-            logger.info("schedule recovered.")
-
-    else:
-        if zMainLoopApi.HANDLEPUSH is True:
-            if not time_matched:
-                try:
-                    zMainLoopApi.enter_standby()
-                    zMainLoopApi.stop_timer()
-                    SCHEDULESTOP = True
-                    logger.success("Schedule stop success")
-                except Exception as e:
-                    logger.error(f"❌Schedule stop error: {e}")
-
-    logger.info(f"👆id:{debug_id},sche:{SCHEDULESTOP},time:{time_matched},push:{zMainLoopApi.HANDLEPUSH}")
-    return time_matched
-
 def parse_bool(val):
     if isinstance(val, bool):
         return val
@@ -300,7 +223,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         if path == "/main" or path.startswith("/main/"):
             target_port = 25566
         elif path == "/bot" or path.startswith("/bot/"):
-            target_port = 25567
+            # target_port = 25567
+            target_port = 25566
         else:
             target_port = 22267
 
@@ -653,7 +577,7 @@ def _runtime_persistence_loop():
             print(f"⚠️ 运行时长持久化线程异常: {e}")
         if main_enabled:
             try:
-                schedule_check(MYSCHEDULE)
+                zMainLoopApi.schedule_check()
                 logger.info("⏱ 日程检查完成")
             except Exception as e:
                 logger.error(f"⚠️ 日程检查异常: {e}")
@@ -839,6 +763,8 @@ def handle_main_stats_get():
             "bot_running":is_bot_online(),
             "force_stop": True,
             "qbot_stop": qbotstop,
+            "schedulestop":False,
+            "scheduleon":False,
             "zOnepush": {
                 "auto_check_count": stats["auto_check_count"],
                 "push_handle_count": stats["push_handle_count"],
@@ -848,11 +774,6 @@ def handle_main_stats_get():
             "qbot": bot_stats
         }, 200)
 
-    if qbot_enableed :
-        qbotstop = zQbotApi.QBOTSTOP
-    else:
-        qbotstop = True
-
     return format_response({
         "status": "ok",
         "handlepush": zMainLoopApi.HANDLEPUSH,
@@ -861,6 +782,8 @@ def handle_main_stats_get():
         "bot_running":is_bot_online(),
         "force_stop": zMainLoopApi.FORCESTOP,
         "qbot_stop": qbotstop,
+        "schedulestop":zMainLoopApi.SCHEDULESTOP,
+        "scheduleon":zMainLoopApi.SCHEDULEON,
         "zOnepush": {
             "auto_check_count": stats["auto_check_count"],
             "push_handle_count": stats["push_handle_count"],
@@ -1667,8 +1590,15 @@ def main():
     request_admin_privileges(max_retries=5)
     kill_port_process(LISTEN_PORT)
     if main_enabled:
-        zMainLoopApi.start_alas_mumu_check_timer()
+        if zMainLoopApi.schedule_check():
+            zMainLoopApi.HANDLEPUSH = True
+            zMainLoopApi.start_alas_mumu_check_timer()
+        else:
+            logger.info("未命中时间，将自动跳过timer")
+            SCHEDULESTOP = True
+            zMainLoopApi.HANDLEPUSH = False
     else:
+        zMainLoopApi.HANDLEPUSH = False
         logger.info("已跳过start_alas_mumu_check_timer")
 
     # 启动运行时调度持久化循环

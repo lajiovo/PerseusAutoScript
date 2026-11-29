@@ -11,6 +11,10 @@ import zPGRJZ
 from zBarkCustom import PerseusErrorMsg, PerseusNotifyMsg
 import zQbotApi
 
+debugmode = False
+if debugmode :
+    from random import randint
+
 main_loop_bp = Blueprint("main_loop_bp", __name__)
 
 # 定时器相关全局状态控制
@@ -22,6 +26,11 @@ timer_lock = threading.Lock()
 # 全局状态引用
 HANDLEPUSH = True
 FORCESTOP = False
+
+# 关于计划任务
+SCHEDULESTOP = False
+SCHEDULEON = True
+MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATS_FILE = os.path.join(BASE_DIR, "servercache", "stats.json")
@@ -215,6 +224,93 @@ def enter_standby():
         zMumu.once_hidemumu()
     except Exception as e:
         logger.error("兜底窗口隐藏失败: {}", e)
+
+def schedule_check(time_ranges=["09:00-12:00", "16:00-18:30"]):
+    """
+    时间调度判定
+
+    time_ranges 示例：
+    ["09:00-12:00", "16:00-18:30"]
+
+    根据 SCHEDULESTOP 和 HANDLEPUSH 状态分支。
+    """
+    global SCHEDULESTOP , SCHEDULEON , HANDLEPUSH
+
+    if debugmode:
+        debug_id  = randint(1,100)
+        logger.info(f"👇id:{debug_id},sche:{SCHEDULESTOP},push:{HANDLEPUSH}")
+
+    now = datetime.datetime.now().time()
+    current_minutes = now.hour * 60 + now.minute
+
+    # 判断当前时间是否命中任意时间段
+    time_matched = False
+
+    for time_range in time_ranges:
+        try:
+            start_str, end_str = time_range.split("-")
+
+            start_hour, start_minute = map(int, start_str.split(":"))
+            end_hour, end_minute = map(int, end_str.split(":"))
+
+            start = start_hour * 60 + start_minute
+            end = end_hour * 60 + end_minute
+
+            if start <= end:
+                matched = start <= current_minutes <= end
+            else:
+                # 支持跨午夜，例如 23:00-02:00
+                matched = current_minutes >= start or current_minutes <= end
+
+            if matched:
+                time_matched = True
+                break
+
+        except (ValueError, AttributeError):
+            continue
+
+    # 状态判定
+    if SCHEDULESTOP is True:
+        if HANDLEPUSH is False:
+            if SCHEDULEON:
+                if time_matched:
+                    try:
+                        HANDLEPUSH=True
+                        start_alas_mumu_check_timer()
+                        SCHEDULESTOP = False
+                        logger.success("Schedule start success")
+                        PerseusNotifyMsg("Schedule start success")
+                    except Exception as e:
+                        logger.error(f"❌Schedule start error: {e}")
+                else:
+                    try:
+                        zMumu.once_hidemumu()
+                        zAlas.once_hidealas()
+                        logger.success("Schedule hide success")
+                    except Exception as e:
+                        logger.error(f"❌Schedule hide error: {e}")
+            else:
+                SCHEDULESTOP = False
+                logger.info("Release schedulestop")
+        else:
+            SCHEDULESTOP = False
+            logger.info("schedule recovered.")
+    else:
+        if HANDLEPUSH is True:
+            if SCHEDULEON :
+                if not time_matched:
+                    try:
+                        enter_standby()
+                        stop_timer()
+                        SCHEDULESTOP = True
+                        logger.success("Schedule stop success")
+                        PerseusNotifyMsg("Schedule stop success")
+                    except Exception as e:
+                        logger.error(f"❌Schedule stop error: {e}")
+            
+    if debugmode:
+        logger.info(f"👆id:{debug_id},sche:{SCHEDULESTOP},time:{time_matched},push:{HANDLEPUSH}")
+    return time_matched
 
 def format_response(data, status_code=200):
     return data, status_code
