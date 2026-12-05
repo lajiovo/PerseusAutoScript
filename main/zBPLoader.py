@@ -5,8 +5,7 @@ from zPath import PROJECT_ROOT
 logger = logging.getLogger(__name__)
 
 # Blueprint 配置文件路径：当前模块所在目录的上级目录
-_current_dir = PROJECT_ROOT
-_parent_dir = _current_dir.parent
+_parent_dir = PROJECT_ROOT
 _blueprint_config_path = _parent_dir / "blueprint_config.toml"
 
 # 默认配置
