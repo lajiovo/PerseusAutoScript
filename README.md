@@ -40,6 +40,7 @@
     *   **OCR**: 基于OCR的自动处理AzurPilot启动器更新提示
     *   **自动最小化**: 基于相对位置的Webview窗口的最小化按钮点击 
 *   🔄 **自愈流程**：自动定时检查
+    *   **定时任务**: 支持定时启动
     *   **窗口隐藏**: 定期检查是否窗口外露
     *   **状态更新**: 使用浏览器检查后台等是否异常
 *   🌐 **网页操作**：基于Playwright实现对其Webui的控制与数据抓取
@@ -94,8 +95,6 @@
 *   🍎 **Pgrjz签到**：针对水果软件站的 Playwright 模拟Webapp登录与每日签到任务
 *   🌐 **棍木浏览器**：地理位置伪装、剪切板穿透的独立棍木浏览器（已废弃）
 *   📃 **在线剪切板**：内置网页实现在局域网内文件互传
-*   🎺 **Vela应用**：神秘腕上应用，仅支持RedmiWacth5/6（开发中）
-*   🕰  **手表同步**：同步腕上app的数据（开发中）
 
 ---
 
@@ -106,7 +105,7 @@
 
 ```
 Perseus/
-├── 项目结构大改，暂时略
+├── 南北绿豆
 ```
 
 </details>
@@ -122,17 +121,15 @@ Perseus/
 pip install aiohttp botpy beautifulsoup4 ebooklib flask opencc playwright psutil pynput requests urllib3 pywin32 patool pillow python-docx pyautogui pytesseract tomlkit tomli
 ```
 
-安装Tesseract
-安装 [`https://github.com/UB-Mannheim/tesseract/wiki`](https://github.com/UB-Mannheim/tesseract/wiki)
-以及在`C:\Program Files\Tesseract-OCR\tessdata`中手动下载
+#### 安装Tesseract
+1. 在官网 [`https://github.com/UB-Mannheim/tesseract/wiki`](https://github.com/UB-Mannheim/tesseract/wiki)下载安装Tesseract
+2. 在`C:\Program Files\Tesseract-OCR\tessdata`或你的安装目录中手动下载
 ```
-files_to_download = {
-    "eng.traineddata": "https://github.com/tesseract-ocr/tessdata/raw/main/eng.traineddata",
-    "chi_sim.traineddata": "https://github.com/tesseract-ocr/tessdata/raw/main/chi_sim.traineddata"
-}
+https://github.com/tesseract-ocr/tessdata/raw/main/eng.traineddata
 ```
 
-# 安装 Playwright 浏览器内核
+#### 安装 Playwright 浏览器内核
+```
 playwright install chromium
 ```
 
