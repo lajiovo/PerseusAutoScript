@@ -322,7 +322,6 @@ def handle_stop():
     HANDLEPUSH = False
     enter_standby()
     stop_timer()
-    PerseusNotifyMsg(str({"status": "ok", "message": "服务已进入待机状态"}), "")
     return format_response({"status": "ok", "message": "服务已进入待机状态"}, 200)
 
 @main_loop_bp.route("/forcestop", methods=["GET", "POST"])
@@ -333,7 +332,6 @@ def force_stop():
     stop_timer()
     FORCESTOP = True
     HANDLEPUSH = False
-    PerseusNotifyMsg(str({"status": "ok", "message": "服务已进入待机状态"}), "")
     return format_response({"status": "ok", "message": "服务已进入待机状态"}, 200)
 
 @main_loop_bp.route("/forcestart", methods=["GET", "POST"])
@@ -350,7 +348,6 @@ def force_start():
     except Exception as e:
         logger.error("force_start 异常: {}", e)
     start_alas_mumu_check_timer()
-    PerseusNotifyMsg(str({"status": "ok", "message": "服务已恢复"}), "")
     return format_response({"status": "ok", "message": "服务已恢复"}, 200)
 
 @main_loop_bp.route("/start", methods=["GET", "POST"])
@@ -368,7 +365,6 @@ def handle_start():
         except Exception as e:
             logger.error("handle_start 异常: {}", e)
         start_alas_mumu_check_timer()
-        PerseusNotifyMsg(str({"status": "ok", "message": "服务已重新启动并恢复处理"}), "")
         return format_response({"status": "ok", "message": "服务已重新启动并恢复处理"}, 200)
 
 # 推送接收接口

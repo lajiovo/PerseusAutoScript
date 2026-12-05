@@ -11,17 +11,18 @@ import os
 import ctypes
 from datetime import datetime
 from collections import defaultdict
+from zConfig import get_config
 
 # ==================== 基础配置 ====================
 # 如果 Tesseract 没有加入系统 PATH，请在此指定你的绝对路径
-pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+pytesseract.pytesseract.tesseract_cmd = get_config("alasocr.tesseract_cmd")
 
 # 目标进程名与窗口标题关键词
-TARGET_PROCESS = "alas-launcher.exe"  
-TARGET_TITLE_KEYWORD = "AzurPilot"    
+TARGET_PROCESS = get_config("alas.alas_launcher")
+TARGET_TITLE_KEYWORD = get_config("alas.target_title")
 
 # 窗口标题黑名单（过滤后台组件、托盘、助手等）
-WINDOW_BLACKLIST = {"siw", "helper", "background"} 
+WINDOW_BLACKLIST = set(get_config("alasocr.window_blacklist"))
 
 # 窗口最小尺寸过滤（宽高小于此数值的窗口将被直接跳过）
 MIN_WIDTH = 100   
