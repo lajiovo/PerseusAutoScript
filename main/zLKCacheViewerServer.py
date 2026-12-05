@@ -1,11 +1,12 @@
 import os
 import json
 from flask import Blueprint, jsonify, send_from_directory
+from zPath import PROJECT_ROOT
 
 lk_cache_viewer_bp = Blueprint("lk_cache_viewer_server", __name__, url_prefix="/lkvapi")
 
 # 定义 lk cache 基础路径
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = PROJECT_ROOT
 LK_CACHE_BASE = os.path.join(CURRENT_DIR, "lkcache")
 WEBASSETS_DIR = os.path.join(CURRENT_DIR, "webassets")
 

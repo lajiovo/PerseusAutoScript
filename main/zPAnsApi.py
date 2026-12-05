@@ -3,10 +3,11 @@ import json
 import hashlib
 from flask import Blueprint, request, jsonify
 from zLatex import LaTeXASTParser
+from zPath import PROJECT_ROOT
 
 p_ans_bp = Blueprint("p_ans_bp", __name__)
 
-CACHE_DIR = os.path.join(os.path.dirname(__file__), "servercache", "watchans")
+CACHE_DIR = os.path.join(PROJECT_ROOT, "servercache", "watchans")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 TASKS_FILE = os.path.join(CACHE_DIR, "tasks.json")

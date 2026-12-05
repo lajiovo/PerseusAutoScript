@@ -4,6 +4,7 @@ import re
 import time
 import urllib.request
 from playwright.sync_api import expect, sync_playwright
+from zPath import PROJECT_ROOT
 
 try:
     from zBarkCustom import PerseusErrorMsg, PerseusWarningMsg
@@ -440,7 +441,7 @@ def main(
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
 
-        current_dir = os.path.dirname(os.path.abspath(__file__))
+        current_dir = PROJECT_ROOT
         auth_json_path = os.path.join(current_dir, "auth.json")
 
         storage_data = fix_and_load_storage(auth_json_path)

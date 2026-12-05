@@ -26,6 +26,7 @@ import zCpolar
 from zLK import crawl_lightnovel_to_epub
 from zConfig import get_config
 import zPlaywrightNew
+from zPath import PROJECT_ROOT
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
@@ -109,7 +110,7 @@ if is_bp_enabled("main_loop_bp"):
         main_enabled = False
 else:
     main_enabled = False
-    import zMainLoopApi.load_stats,zMainLoopApi.save_stats
+    import zMainLoopApi
 
 if is_bp_enabled("ap_bp"):
     try:
@@ -157,7 +158,7 @@ timer_lock = threading.Lock()
 forwarding_servers = []  # 存储端口转发服务器实例
 
 # 假设 webassets 文件夹与当前脚本文件在同一目录下
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = PROJECT_ROOT
 WEBASSETS_DIR = os.path.join(BASE_DIR, "webassets")
 
 cpurls = []
@@ -1170,7 +1171,7 @@ def handle_restart():
         time.sleep(0.8)
         try:
             python_exe = sys.executable
-            script_path = os.path.abspath(__file__)
+            script_path = PROJECT_ROOT
             script_args = " ".join([f'"{arg}"' for arg in sys.argv[1:]])
             
             print(f"🔄 正在通过提权方式重新拉起主服务: python={python_exe}, script={script_path}")

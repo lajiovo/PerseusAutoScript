@@ -5,6 +5,7 @@ import logging
 from ebooklib import epub
 import patoolib
 import docx  # 用于处理 .docx 文件
+from zPath import PROJECT_ROOT
 
 # 抑制 patool 的冗余提示
 logging.getLogger('patool').setLevel(logging.ERROR)
@@ -225,7 +226,7 @@ def rar_to_epub(rar_path, output_epub_path):
 
 
 def batch_convert():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = PROJECT_ROOT
     input_dir = os.path.join(base_dir, "rawrar")
     output_dir = os.path.join(base_dir, "Novels")
 

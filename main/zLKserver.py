@@ -2,6 +2,7 @@ import os
 import json
 from flask import Blueprint, request, jsonify, send_from_directory
 from zLKapi import lk_api
+from zPath import PROJECT_ROOT
 
 lk_bp = Blueprint("lk_server", __name__, url_prefix="/lkapi")
 
@@ -16,7 +17,7 @@ def get_status():
 @lk_bp.route("/servercache/<path:filepath>", methods=["GET"])
 def serve_lk_servercache(filepath):
     """直接提供 servercache/lk 下文件静态访问，支持前端直接渲染本地缓存封面与插图"""
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     cache_base = os.path.join(current_dir, "servercache", "lk")
     return send_from_directory(cache_base, filepath)
 
@@ -106,7 +107,7 @@ def make_epub(book_id):
 
 @lk_bp.route("/bookshelf/data", methods=["GET"])
 def get_bookshelf_data():
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     shelf_path = os.path.join(current_dir, "servercache", "lk", "bookshelf", "bookshelf.json")
     if os.path.exists(shelf_path):
         with open(shelf_path, "r", encoding="utf-8") as f:
@@ -115,7 +116,7 @@ def get_bookshelf_data():
 
 @lk_bp.route("/books/all", methods=["GET"])
 def get_all_cached_books():
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     books_dir = os.path.join(current_dir, "servercache", "lk", "books")
     result = []
 
@@ -192,7 +193,7 @@ def get_all_cached_books():
 
 @lk_bp.route("/book/<book_id>/catalog", methods=["GET"])
 def get_book_catalog(book_id):
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     cat_path = os.path.join(current_dir, "servercache", "lk", "books", str(book_id), "catalog.json")
     if os.path.exists(cat_path):
         with open(cat_path, "r", encoding="utf-8") as f:
@@ -203,7 +204,7 @@ def get_book_catalog(book_id):
 def save_custom_sort(book_id):
     data = request.get_json(silent=True) or {}
     custom_sort = data.get("custom_sort", [])
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     cat_path = os.path.join(current_dir, "servercache", "lk", "books", str(book_id), "catalog.json")
     if os.path.exists(cat_path):
         with open(cat_path, "r", encoding="utf-8") as f:
@@ -216,7 +217,7 @@ def save_custom_sort(book_id):
 
 @lk_bp.route("/book/<book_id>/images", methods=["GET"])
 def get_book_images(book_id):
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     img_dir = os.path.join(current_dir, "servercache", "lk", "books", str(book_id), "images_mapped")
     mapping_path = os.path.join(current_dir, "servercache", "lk", "books", str(book_id), "image_address_mapping.json")
 
@@ -252,7 +253,7 @@ def get_chapter_content(book_id):
         return jsonify({"status": "error", "message": "缺少分卷或章节名称"}), 400
 
     from zLKbro import sanitize_filename
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     ch_json_path = os.path.join(
         current_dir, "servercache", "lk", "books", str(book_id),
         sanitize_filename(vol_name), f"{sanitize_filename(ch_title)}.json"

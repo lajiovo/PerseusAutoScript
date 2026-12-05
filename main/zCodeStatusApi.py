@@ -2,6 +2,7 @@ import os
 import fnmatch
 from flask import Blueprint, jsonify, request, send_from_directory
 from zConfig import get_config
+from zPath import PROJECT_ROOT
 
 codestatus_bp = Blueprint('codestatus', __name__, url_prefix='/codestatus')
 
@@ -43,7 +44,7 @@ def get_target_directory():
     若未配置或为空则默认取项目根目录。
     """
     configured_dir = get_config("codestatus.dir")
-    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    root_dir = PROJECT_ROOT
     
     if configured_dir and isinstance(configured_dir, str):
         if os.path.isabs(configured_dir):
@@ -222,7 +223,7 @@ def serve_ui(filename):
     """
     提供静态页面访问路由
     """
-    webassets_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "webassets"))
+    webassets_dir = os.path.abspath(os.path.join(PROJECT_ROOT, "webassets"))
     if not filename:
         filename = 'codestatus.html'
     target = os.path.join(webassets_dir, filename)

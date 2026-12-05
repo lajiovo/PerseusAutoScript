@@ -10,6 +10,7 @@ import zMumu
 import zPGRJZ
 from zBarkCustom import PerseusErrorMsg, PerseusNotifyMsg
 import zQbotApi
+from zPath import PROJECT_ROOT
 
 debugmode = False
 if debugmode :
@@ -32,7 +33,7 @@ SCHEDULESTOP = False
 SCHEDULEON = True
 MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = PROJECT_ROOT
 STATS_FILE = os.path.join(BASE_DIR, "servercache", "stats.json")
 stats_lock = threading.Lock()
 
@@ -160,7 +161,7 @@ def start_alas_mumu_check_timer():
                         except Exception as ex:
                             logger.warning("更新统计数据异常: {}", ex)
 
-                        current_dir = os.path.dirname(os.path.abspath(__file__))
+                        current_dir = PROJECT_ROOT
                         log_path = str(os.path.join(current_dir, 'last_checkin.txt'))
                         today_str = datetime.date.today().isoformat()
 

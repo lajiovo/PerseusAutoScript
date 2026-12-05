@@ -2,6 +2,7 @@ import os
 import json
 import re
 from ebooklib import epub
+from zPath import PROJECT_ROOT
 
 def sanitize_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name)
@@ -11,7 +12,7 @@ def generate_epub_for_book(book_id: str, output_dir: str = None, selected_volume
     提供对对应 bookid 自动合成可选章节或者部分章节的 epub 文件，
     支持排序章节，自动寻找对应插图，确保不把链接当插图。
     """
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    current_dir = PROJECT_ROOT
     server_cache_dir = os.path.join(current_dir, "servercache", "lk")
     book_dir = os.path.join(server_cache_dir, "books", str(book_id))
 

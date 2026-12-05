@@ -7,9 +7,10 @@ from bs4 import BeautifulSoup
 from ebooklib import epub
 import requests
 import zBarkCustom
+from zPath import PROJECT_ROOT
 
 # 根目录与基础配置
-BASE_DIR = Path(__file__).parent
+BASE_DIR = PROJECT_ROOT
 OUTPUTDIR = BASE_DIR / "Novels"
 CACHE_BASE_DIR = BASE_DIR / "servercache" / "inovel"
 

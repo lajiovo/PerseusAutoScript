@@ -3,6 +3,7 @@ import json
 import os
 import re
 from playwright.sync_api import sync_playwright
+from zPath import PROJECT_ROOT
 
 def run(headless: bool = True) -> bool:
     """
@@ -12,7 +13,7 @@ def run(headless: bool = True) -> bool:
     """
     try:
         # 1. 运行前检查签到记录文件
-        current_dir = os.path.dirname(os.path.abspath(__file__))
+        current_dir = PROJECT_ROOT
         log_path = str(os.path.join(current_dir, 'last_checkin.txt'))
         today_str = datetime.date.today().isoformat()  # YYYY-MM-DD
 

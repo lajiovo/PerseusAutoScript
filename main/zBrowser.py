@@ -5,9 +5,10 @@ import asyncio
 from pathlib import Path
 from playwright.async_api import async_playwright
 from zConfig import get_config
+from zPath import PROJECT_ROOT
 
 async def run():
-    current_dir = Path(__file__).parent.resolve()
+    current_dir = PROJECT_ROOT
     user_data_dir = current_dir / "brocache"
     
     # 确保下载目录为绝对路径并自动创建，防止因目录不存在导致下载失败

@@ -5,10 +5,11 @@ import urllib.request
 import datetime
 from flask import Blueprint, request, send_from_directory, abort
 from zPerseusLogger import logger
+from zPath import PROJECT_ROOT
 
 ap_bp = Blueprint("ap_bp", __name__)
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = PROJECT_ROOT
 AP_DIR = os.path.join(BASE_DIR, "servercache", "ap")
 os.makedirs(AP_DIR, exist_ok=True)
 

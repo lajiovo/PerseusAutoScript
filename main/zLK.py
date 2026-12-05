@@ -55,6 +55,7 @@ if cc_converter is None:
 
 import zPerseusLogger
 from zConfig import get_config
+from zPath import PROJECT_ROOT
 
 # 禁用 requests/urllib3 的 SSL 警告提示
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -78,7 +79,7 @@ HTTP_HEADERS = {
 VIEWPORT = get_config("lk.site.viewport")
 DOMAIN = get_config("lk.site.domain")
 from pathlib import Path
-BASE_DIR = Path(__file__).parent
+BASE_DIR = PROJECT_ROOT
 AUTH_FILE = get_config("lk.site.auth_file")
 CACHE_DIR = BASE_DIR / get_config("lk.site.cache_dir")
 NOVEL_DIR = BASE_DIR / get_config("lk.novel_dir")
