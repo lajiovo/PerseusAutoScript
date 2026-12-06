@@ -217,3 +217,192 @@ class MoreCommandSystem:
         
         # 1. 额度与白名单检查
         opsetting = {}
+
+    def _handle_sche(self, parts: list):
+        """处理以 sche 开头的定时调度指令，支持 markdown 与 keyboard"""
+        sub_cmd = parts[1].lower() if len(parts) > 1 else "query"
+        
+        try:
+            if sub_cmd in ("query", "status", "config", "list"):
+                url = f"{self.api_base_url}/sche/query"
+                resp = requests.get(url, timeout=5)
+                if resp.status_code == 200:
+                    res_json = resp.json()
+                    data = res_json.get("data", {})
+                    spec_periods = data.get("specific_periods", [])
+                    weekly = data.get("weekly", {})
+                    
+                    lines = ["### 📅 【定时调度配置与状态】"]
+                    temp_pause = data.get("temp_pause_until")
+                    temp_run = data.get("temp_run_until")
+                    if temp_pause:
+                        lines.append(f"⚠️ **【当前临时暂停中】** 截止至: `{temp_pause}`")
+                    elif temp_run:
+                        lines.append(f"🚀 **【当前临时运行中】** 截止至: `{temp_run}`")
+                    lines.append("")
+                    lines.append("#### 📌 1. 具体时间段任务 (Specific Periods):")
+                    if spec_periods:
+                        for idx, p in enumerate(spec_periods):
+                            start = p.get("start", "")
+                            end = p.get("end", "")
+                            desc = p.get("description", "")
+                            lines.append(f"- **[{idx}]** `{start}` ~ `{end}` {f'({desc})' if desc else ''}")
+                    else:
+                        lines.append("- *(暂无具体时间段任务)*")
+                        
+                    lines.append("")
+                    lines.append("#### 🔄 2. 周循环每日安排 (Weekly Loops):")
+                    day_map = {
+                        "monday": "周一", "tuesday": "周二", "wednesday": "周三", 
+                        "thursday": "周四", "friday": "周五", "saturday": "周六", "sunday": "周日"
+                    }
+                    for d_en, d_cn in day_map.items():
+                        ranges = weekly.get(d_en, [])
+                        ranges_str = ", ".join([f"`{r}`" for r in ranges]) if ranges else "*(休/无)*"
+                        lines.append(f"- **{d_cn}**: {ranges_str}")
+                        
+                    content = "\n".join(lines)
+                    kb = [
+                        [("⏸️ 临时暂停30分", "#sche pause 30"), ("▶️ 临时运行1小时", "#sche run 60")],
+                        [("♻️ 取消临时状态", "#sche cancel"), ("🔄 刷新", "#sche query")],
+                        [("🚀 开启", "#sche start"), ("🛑 停止", "#sche stop"), ("🗑️ 清空", "#sche clear")]
+                    ]
+                    return _format_msg_type_2(content, kb)
+                else:
+                    return _format_msg_type_2(f"❌ 获取调度配置失败 (HTTP {resp.status_code})")
+                    
+            elif sub_cmd == "start":
+                url = f"{self.api_base_url}/main/sch/start"
+                resp = requests.get(url, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2("✅ **定时调度已成功启用并启动检查！**", [[("📅 查看配置", "#sche query"), ("🛑 停止调度", "#sche stop")]])
+                else:
+                    return _format_msg_type_2(f"❌ 启动定时调度失败 (HTTP {resp.status_code})")
+                    
+            elif sub_cmd == "stop":
+                url = f"{self.api_base_url}/main/sch/stop"
+                resp = requests.get(url, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2("🛑 **定时调度已停止！**", [[("📅 查看配置", "#sche query"), ("🚀 开启调度", "#sche start")]])
+                else:
+                    return _format_msg_type_2(f"❌ 停止定时调度失败 (HTTP {resp.status_code})")
+                    
+            elif sub_cmd == "clear":
+                url = f"{self.api_base_url}/sche/clear"
+                resp = requests.post(url, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2("🗑️ **已成功清空所有具体时间段任务！**", [[("📅 查看配置", "#sche query")]])
+                else:
+                    return _format_msg_type_2(f"❌ 清空失败 (HTTP {resp.status_code})")
+                    
+            elif sub_cmd == "add":
+                if len(parts) >= 4:
+                    date_val = parts[2]
+                    timerange_val = parts[3]
+                    desc_val = " ".join(parts[4:]) if len(parts) > 4 else ""
+                    payload = {
+                        "date": date_val,
+                        "time_range": timerange_val,
+                        "description": desc_val
+                    }
+                    url = f"{self.api_base_url}/sche/specific/add"
+                    resp = requests.post(url, json=payload, timeout=5)
+                    if resp.status_code == 200:
+                        return _format_msg_type_2(f"✅ **成功添加具体时间段任务！**\n- 日期: `{date_val}`\n- 时间: `{timerange_val}`\n- 描述: `{desc_val or '无'}`", [[("📅 查看配置", "#sche query")]])
+                    else:
+                        return _format_msg_type_2(f"❌ 添加失败: {resp.text}")
+                else:
+                    return _format_msg_type_2("⚠️ **参数不足**\n正确用法：`#sche add <YYYY-MM-DD> <HH:MM-HH:MM> [描述]`\n例如：`#sche add 2026-12-06 10:00-12:00 临时测试`")
+                    
+            elif sub_cmd == "pause":
+                mins = 60
+                if len(parts) > 2:
+                    try:
+                        mins = float(parts[2])
+                    except Exception:
+                        pass
+                url = f"{self.api_base_url}/sche/pause"
+                resp = requests.post(url, json={"minutes": mins}, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2(f"⏸️ **已成功临时暂停调度 {mins} 分钟！**", [[("📅 查看配置", "#sche query"), ("♻️ 取消状态", "#sche cancel")]])
+                else:
+                    return _format_msg_type_2(f"❌ 临时暂停失败 (HTTP {resp.status_code})")
+
+            elif sub_cmd == "run":
+                mins = 60
+                if len(parts) > 2:
+                    try:
+                        mins = float(parts[2])
+                    except Exception:
+                        pass
+                url = f"{self.api_base_url}/sche/run"
+                resp = requests.post(url, json={"minutes": mins}, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2(f"🚀 **已成功临时运行调度 {mins} 分钟！**", [[("📅 查看配置", "#sche query"), ("♻️ 取消状态", "#sche cancel")]])
+                else:
+                    return _format_msg_type_2(f"❌ 临时运行失败 (HTTP {resp.status_code})")
+
+            elif sub_cmd in ("cancel", "resume", "reset"):
+                url = f"{self.api_base_url}/sche/cancel"
+                resp = requests.post(url, timeout=5)
+                if resp.status_code == 200:
+                    return _format_msg_type_2("✅ **已成功取消临时状态，恢复正常调度！**", [[("📅 查看配置", "#sche query")]])
+                else:
+                    return _format_msg_type_2(f"❌ 取消临时状态失败 (HTTP {resp.status_code})")
+
+            else:
+                help_content = """### 🤖 调度系统 (Sche) 指令帮助
+- `#sche` 或 `#sche query`：查询当前调度配置与状态
+- `#sche start`：开启定时调度
+- `#sche stop`：停止定时调度
+- `#sche pause [分钟]`：临时暂停调度指定分钟（默认60分）
+- `#sche run [分钟]`：临时运行调度指定分钟（默认60分）
+- `#sche cancel`：取消临时暂停或运行状态
+- `#sche add <日期> <时间段> [描述]`：添加具体时间段任务（例：`#sche add 2026-12-06 10:00-12:00 任务A`）
+- `#sche clear`：清空所有具体时间段任务
+- `#sche help`：显示此帮助说明"""
+                kb = [
+                    [("⏸️ 临时暂停30分", "#sche pause 30"), ("▶️ 临时运行1小时", "#sche run 60")],
+                    [("♻️ 取消临时状态", "#sche cancel"), ("📅 查询配置", "#sche query")],
+                    [("🚀 开启", "#sche start"), ("🛑 停止", "#sche stop"), ("🗑️ 清空", "#sche clear")]
+                ]
+                return _format_msg_type_2(help_content, kb)
+                
+        except Exception as e:
+            return _format_msg_type_2(f"❌ 调用调度 API 异常: `{str(e)}`")
+
+def _make_button(label: str, data: str, is_url: bool = False, style: int = 1):
+    return {
+        "render_data": {
+            "label": label,
+            "style": style,
+            "type": 0 if not is_url else 1,
+        },
+        "action": {
+            "type": 2 if not is_url else 0,
+            "permission": {"type": 2},
+            "data": data,
+            "enter": True,
+        },
+    }
+
+def _build_keyboard(button_rows: list) -> dict:
+    rows = []
+    for row in button_rows:
+        buttons = []
+        for b in row:
+            if isinstance(b, dict):
+                buttons.append(b)
+            elif isinstance(b, tuple) and len(b) >= 2:
+                label, act = b[0], b[1]
+                is_url = b[2] if len(b) > 2 and isinstance(b[2], bool) else False
+                style = b[3] if len(b) > 3 else (1 if not is_url else 0)
+                buttons.append(_make_button(label, act, is_url, style))
+        rows.append({"buttons": buttons})
+    return {"content": {"rows": rows}}
+
+def _format_msg_type_2(content: str, keyboard_rows: list = None) -> dict:
+    res = {"msg_type": 2, "content": content}
+    if keyboard_rows:
+        res["keyboard"] = _build_keyboard(keyboard_rows)
+    return res

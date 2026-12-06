@@ -732,6 +732,154 @@ async def handle_op_command(
         except Exception as e:
             return _format_msg_type_2(f"❌ 调用 `/{sv_action}` 失败: `{e}`")
 
+    # ------------------- 8.5 调度管理与周程控制 (#op sche) -------------------
+    elif sub_cmd == "sche":
+        sche_args = args[1:]
+        target_port = client.data_mgr.get_extra_data("target_port", 25566)
+        
+        if not sche_args:
+            # 查询当前调度状态、实时判定与概况
+            try:
+                url = f"http://127.0.0.1:{target_port}/sche/query"
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                res_bytes = urllib.request.urlopen(req, timeout=3).read().decode("utf-8")
+                res_json = json.loads(res_bytes)
+                
+                if res_json.get("status") == "success":
+                    data = res_json.get("data", {})
+                    rt = res_json.get("runtime_status", {})
+                    
+                    sche_stop = rt.get("SCHEDULESTOP", False)
+                    handle_push = rt.get("HANDLEPUSH", False)
+                    sche_on = rt.get("SCHEDULEON", True)
+                    match_res = rt.get("schedule_match", False)
+                    
+                    status_badge = "🟢 运行中 (Match)" if match_res else "🟡 待机/暂停"
+                    if sche_stop:
+                        status_badge = "🔴 停止状态 (SCHEDULESTOP)"
+                        
+                    weekly = data.get("weekly", {})
+                    days_zh = {
+                        "monday": "周一", "tuesday": "周二", "wednesday": "周三", 
+                        "thursday": "周四", "friday": "周五", "saturday": "周六", "sunday": "周日"
+                    }
+                    
+                    weekly_lines = []
+                    for d_en, d_cn in days_zh.items():
+                        ranges = weekly.get(d_en, [])
+                        ranges_str = ", ".join(ranges) if ranges else "休息/无"
+                        weekly_lines.append(f"• {d_cn}: `{ranges_str}`")
+                        
+                    content = (
+                        "⏱️ **【Perseus 高级调度管理中心】**\\n"
+                        f"• 当前状态判定: **{status_badge}**\\n"
+                        f"• 开关状态: ON=`{sche_on}` | STOP=`{sche_stop}` | PUSH=`{handle_push}`\\n"
+                        "-----------------------------------\\n"
+                        "📅 **当前周程设置预览：**\\n" +
+                        "\\n".join(weekly_lines) +
+                        "\\n-----------------------------------\\n"
+                        "💡 **指令帮助：**\\n"
+                        "• `#op sche` - 查看当前调度与周程\\n"
+                        "• `#op sche help` - 查看周程修改帮助\\n"
+                        "• `#op sche set <星期> <时间段>` - 设置某天周程\\n"
+                        "  (例: `#op sche set monday 09:00-12:00,14:00-18:00`)"
+                    )
+                    kb = [
+                        [("🔄刷新状态", "#op sche"), ("❓帮助", "#op sche help")],
+                        [("⏸️临时暂停1h", "#op sche pause 60"), ("▶️恢复正常", "#op sche cancel")]
+                    ]
+                    return _format_msg_type_2(content, kb)
+                else:
+                    return _format_msg_type_2("❌ 获取调度状态返回异常")
+            except Exception as e:
+                return _format_msg_type_2(f"❌ 连接后端调度服务失败: `{e}`")
+                
+        sub_action = sche_args[0].lower()
+        
+        if sub_action in ["help", "帮助", "?"]:
+            content = (
+                "⏱️ **【#op sche 帮助指引】**\\n"
+                "-----------------------------------\\n"
+                "1. **查询状态**: `#op sche`\\n"
+                "2. **修改某天周程**: \\n"
+                "   `#op sche set <monday/tuesday/wednesday/thursday/friday/saturday/sunday> <时间段1>,<时间段2>`\\n"
+                "   *示例*: `#op sche set monday 09:00-12:00,14:00-18:30`\\n"
+                "   *示例清空*: `#op sche set saturday none`\\n"
+                "3. **临时控制**: \\n"
+                "   `#op sche pause <分钟>` | `#op sche cancel`"
+            )
+            return _format_msg_type_2(content, [[("🔙返回调度首页", "#op sche")]])
+            
+        elif sub_action == "cancel":
+            try:
+                url = f"http://127.0.0.1:{target_port}/sche/cancel"
+                req = urllib.request.Request(url, data=json.dumps({}).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}, method="POST")
+                urllib.request.urlopen(req, timeout=3)
+                return _format_msg_type_2("✅ 已成功取消所有临时暂停/运行状态，恢复正常调度！", [[("🔙返回调度", "#op sche")]])
+            except Exception as e:
+                return _format_msg_type_2(f"❌ 恢复失败: `{e}`")
+                
+        elif sub_action == "pause":
+            mins = 60
+            if len(sche_args) > 1 and sche_args[1].isdigit():
+                mins = int(sche_args[1])
+            try:
+                url = f"http://127.0.0.1:{target_port}/sche/pause"
+                payload = json.dumps({"minutes": mins}).encode("utf-8")
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}, method="POST")
+                urllib.request.urlopen(req, timeout=3)
+                return _format_msg_type_2(f"⏸️ 已成功临时暂停调度 {mins} 分钟！", [[("🔙返回调度", "#op sche")]])
+            except Exception as e:
+                return _format_msg_type_2(f"❌ 暂停失败: `{e}`")
+                
+        elif sub_action == "set":
+            if len(sche_args) < 3:
+                return _format_msg_type_2("⚠️ 参数不足！格式：`#op sche set <星期> <时间段>`\\n例: `#op sche set monday 09:00-12:00`")
+            
+            day_input = sche_args[1].lower()
+            day_map = {
+                "mon": "monday", "monday": "monday", "周一": "monday", "一": "monday",
+                "tue": "tuesday", "tuesday": "tuesday", "周二": "tuesday", "二": "tuesday",
+                "wed": "wednesday", "wednesday": "wednesday", "周三": "wednesday", "三": "wednesday",
+                "thu": "thursday", "thursday": "thursday", "周四": "thursday", "四": "thursday",
+                "fri": "friday", "friday": "friday", "周五": "friday", "五": "friday",
+                "sat": "saturday", "saturday": "saturday", "周六": "saturday", "六": "saturday",
+                "sun": "sunday", "sunday": "sunday", "周日": "sunday", "日": "sunday", "天": "sunday"
+            }
+            
+            target_day = day_map.get(day_input)
+            if not target_day:
+                return _format_msg_type_2(f"❌ 无效的星期参数: `{day_input}`，请使用 monday/tuesday/... 或 周一/周二...")
+                
+            time_raw = " ".join(sche_args[2:])
+            if time_raw.lower() in ["none", "off", "clear", "清空", "无"]:
+                time_list = []
+            else:
+                parts = time_raw.replace("，", ",").split(",")
+                time_list = []
+                for p in parts:
+                    p_clean = p.strip()
+                    if "-" in p_clean:
+                        time_list.append(p_clean)
+                        
+            try:
+                url_q = f"http://127.0.0.1:{target_port}/sche/query"
+                req_q = urllib.request.Request(url_q, headers={"User-Agent": "Mozilla/5.0"})
+                res_q = json.loads(urllib.request.urlopen(req_q, timeout=3).read().decode("utf-8"))
+                weekly = res_q.get("data", {}).get("weekly", {})
+                
+                weekly[target_day] = time_list
+                
+                url_set = f"http://127.0.0.1:{target_port}/sche/weekly/set"
+                req_set = urllib.request.Request(url_set, data=json.dumps(weekly).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}, method="POST")
+                urllib.request.urlopen(req_set, timeout=3)
+                
+                return _format_msg_type_2(f"✅ 已成功更新 `{target_day}` 的周程安排为: `{time_list}`", [[("🔙返回调度首页", "#op sche")]])
+            except Exception as e:
+                return _format_msg_type_2(f"❌ 更新周程失败: `{e}`")
+
+        return _format_msg_type_2("⚠️ 未知的 `#op sche` 子命令，请发送 `#op sche help` 查看帮助")
+
     # ------------------- 8. 隐藏的任务运行菜单 (#op run) -------------------
     elif sub_cmd == "run":
         if len(args) < 2:

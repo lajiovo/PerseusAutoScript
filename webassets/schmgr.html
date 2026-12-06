@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Perseus 高级调度与运行管理 - SchMgr</title>
+    <link rel="stylesheet" href="./schedule.css">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <style>
+        .schmgr-badge-running { background: rgba(74, 222, 128, 0.15); border: 1px solid var(--accent-green); color: var(--accent-green); }
+        .schmgr-badge-paused { background: rgba(248, 113, 113, 0.15); border: 1px solid var(--accent-red); color: var(--accent-red); }
+        .schmgr-badge-run { background: rgba(56, 189, 248, 0.15); border: 1px solid var(--accent-blue); color: var(--accent-blue); }
+        .quick-action-bar { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; align-items: center; }
+        .weekly-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 15px; }
+        .day-card { background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; }
+        .day-card h4 { font-size: 15px; color: var(--accent-blue); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+        .time-badge-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+        .time-badge { background: rgba(56, 189, 248, 0.1); border: 1px solid var(--border-color-glow); padding: 4px 8px; border-radius: 6px; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+        .time-badge button { background: none; border: none; color: var(--accent-red); cursor: pointer; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="ambient-glow"></div>
+    <div class="container">
+        <!-- 头部导航 -->
+        <header class="header">
+            <div class="header-content">
+                <div class="title-wrapper">
+                    <div class="logo-icon">🕒</div>
+                    <div>
+                        <h1>高级调度控制与每周循环管理 (SchMgr)</h1>
+                        <p class="subtitle">全面管控星期循环时段、特定日期规划、临时暂停/强行运行及主循环状态联动</p>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <div id="master-status-badge" class="badge-running">
+                        <span class="pulse-dot"></span>
+                        <span id="master-status-text">系统状态加载中...</span>
+                    </div>
+                    <button id="btn-refresh" class="btn btn-secondary">🔄 刷新数据</button>
+                </div>
+            </div>
+        </header>
+
+        <!-- 临时控制与即时操作面板 -->
+        <div class="dashboard-grid">
+            <div class="card bento-card">
+                <div class="card-header">
+                    <h3>⚡ 临时运行与暂停控制</h3>
+                    <span class="tag">快捷覆盖</span>
+                </div>
+                <div class="card-body">
+                    <p class="section-desc">在此处可设置临时的暂停或强行运行，优先级高于常规星期循环与特定日计划。</p>
+                    <div id="temp-status-alert" style="margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: rgba(51, 65, 85, 0.3); border: 1px solid var(--border-color); font-size: 14px;">
+                        当前无临时状态生效
+                    </div>
+                    <div class="quick-action-bar">
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <input type="number" id="temp-duration" value="60" min="1" max="1440" class="form-control" style="width: 90px;" placeholder="分钟">
+                            <span style="font-size: 13px; color: var(--text-muted);">分钟</span>
+                        </div>
+                        <button id="btn-temp-pause" class="btn btn-danger" style="padding: 8px 14px;">⏸️ 临时暂停</button>
+                        <button id="btn-temp-run" class="btn btn-primary" style="padding: 8px 14px;">▶️ 临时强行运行</button>
+                        <button id="btn-temp-cancel" class="btn btn-secondary" style="padding: 8px 14px;">🔄 取消临时状态</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card bento-card">
+                <div class="card-header">
+                    <h3>📊 调度运行状态概览</h3>
+                    <span class="tag" id="today-date-tag">-</span>
+                </div>
+                <div class="card-body">
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
+                        <div style="background: rgba(30, 41, 59, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border-color);">
+                            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">当前判定结果</div>
+                            <div id="current-verdict" style="font-size: 15px; font-weight: 700; color: var(--accent-green);">-</div>
+                        </div>
+                        <div style="background: rgba(30, 41, 59, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border-color);">
+                            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">检查匹配 (schedule_check)</div>
+                            <div id="val-match" style="font-size: 15px; font-weight: 700; color: var(--accent-blue);">-</div>
+                        </div>
+                    </div>
+
+                    <div style="background: rgba(15, 23, 42, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border-color); margin-bottom: 14px;">
+                        <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-weight: 600;">📋 底层运行状态指标</div>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                            <span class="time-badge" id="badge-onoff" style="font-size: 12px;">总开关: -</span>
+                            <span class="time-badge" id="badge-push" style="font-size: 12px;">运行: -</span>
+                            <span class="time-badge" id="badge-stop" style="font-size: 12px;">停止: -</span>
+                        </div>
+                        <div id="verdict-reason" style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">-</div>
+                    </div>
+
+                    <div class="manual-report-box" style="margin-top: 10px;">
+                        <h4 style="margin-bottom: 6px; font-size: 13px;">快捷控制与跳转</h4>
+                        <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
+                            <button id="btn-sch-start" class="btn btn-success" style="flex: 1; padding: 6px 10px; font-size: 13px;">🟢 开启总开关</button>
+                            <button id="btn-sch-stop" class="btn btn-danger" style="flex: 1; padding: 6px 10px; font-size: 13px;">🔴 关闭总开关</button>
+                        </div>
+                        <div style="display: flex; gap: 10px;">
+                            <a href="./schedule.html" class="btn btn-secondary" style="text-decoration: none; flex: 1; text-align: center; font-size: 13px;">📅 基础看板</a>
+                            <a href="./dash.html" class="btn btn-secondary" style="text-decoration: none; flex: 1; text-align: center; font-size: 13px;">🏠 主控制台</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 每周循环 (Monday to Sunday) 统一管理面板 -->
+        <div class="card bento-card full-width">
+            <div class="card-header">
+                <h3>🗓️ 每周循环计划（星期一至星期日多时段管理）</h3>
+                <span class="tag">循环规划</span>
+            </div>
+            <div class="card-body">
+                <p class="section-desc">配置每周每一天允许运行的时间段（格式如 09:00-12:00），支持每日多个时段。</p>
+                <div class="weekly-grid" id="weekly-container">
+                    <!-- 动态渲染周一至周日 -->
+                </div>
+                <div style="margin-top: 20px; text-align: right;">
+                    <button id="btn-save-weekly" class="btn btn-primary" style="padding: 10px 24px;">💾 保存每周循环配置</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 特定日期/时段规划 (Specific Periods) -->
+        <div class="card bento-card full-width">
+            <div class="card-header">
+                <h3>📌 特定日期时段规划（精确时间戳覆盖）</h3>
+                <span class="tag">特殊特例</span>
+            </div>
+            <div class="card-body">
+                <p class="section-desc">为精确的起止时间点（精确到分）设置特定的允许运行区间。</p>
+                
+                <div class="specific-date-builder" style="background: rgba(15, 23, 42, 0.4); padding: 16px; border-radius: 12px; border: 1px solid var(--border-color); margin-bottom: 20px;">
+                    <div class="form-row" style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                        <div class="form-group" style="flex: 1; min-width: 220px;">
+                            <label>开始时间点</label>
+                            <input type="datetime-local" id="spec-start" class="form-control">
+                        </div>
+                        <div class="form-group" style="flex: 1; min-width: 220px;">
+                            <label>结束时间点</label>
+                            <input type="datetime-local" id="spec-end" class="form-control">
+                        </div>
+                        <div class="form-group" style="flex: 2; min-width: 200px;">
+                            <label>备注说明</label>
+                            <input type="text" id="spec-desc" placeholder="例如：节假日特例运行" class="form-control">
+                        </div>
+                        <div class="form-group">
+                            <button id="btn-add-spec" class="btn btn-primary">➕ 添加特定时段</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="data-table" id="spec-table">
+                        <thead>
+                            <tr>
+                                <th>开始时间</th>
+                                <th>结束时间</th>
+                                <th>备注说明</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <!-- 动态填充 -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const masterStatusBadge = document.getElementById('master-status-badge');
+            const masterStatusText = document.getElementById('master-status-text');
+            const btnRefresh = document.getElementById('btn-refresh');
+            const todayDateTag = document.getElementById('today-date-tag');
+            const currentVerdictEl = document.getElementById('current-verdict');
+            const verdictReasonEl = document.getElementById('verdict-reason');
+            const tempStatusAlert = document.getElementById('temp-status-alert');
+
+            const weeklyContainer = document.getElementById('weekly-container');
+            const specTableBody = document.querySelector('#spec-table tbody');
+
+            const todayStr = new Date().toISOString().split('T')[0];
+            todayDateTag.textContent = todayStr;
+
+            // 默认星期中英文映射
+            const weekdayNames = {
+                "monday": "星期一",
+                "tuesday": "星期二",
+                "wednesday": "星期三",
+                "thursday": "星期四",
+                "friday": "星期五",
+                "saturday": "星期六",
+                "sunday": "星期日"
+            };
+
+            let cachedConfig = {
+                weekly: {},
+                specific_periods: [],
+                temp_pause_until: null,
+                temp_run_until: null
+            };
+
+            function loadAll() {
+                fetch('/sche/query')
+                    .then(res => res.json())
+                    .then(resData => {
+                        if (resData.status === 'success') {
+                            cachedConfig = resData.data || {};
+                            const runtimeStatus = resData.runtime_status || {};
+                            renderAll(cachedConfig, runtimeStatus);
+                        }
+                    })
+                    .catch(err => console.error('加载配置失败:', err));
+            }
+
+            function renderAll(cfg, rt = {}) {
+                // 1. 临时状态展示与实时状态
+                const now = new Date();
+                let tempText = "当前无临时状态生效（按常规计划调度）";
+                let badgeClass = "badge-running";
+                let verdict = "允许运行 (或按计划)";
+
+                if (cfg.temp_pause_until && new Date(cfg.temp_pause_until) > now) {
+                    const dt = new Date(cfg.temp_pause_until).toLocaleString();
+                    tempText = `⏸️ <strong>临时暂停中</strong>，将持续至 ${dt}`;
+                    badgeClass = "schmgr-badge-paused";
+                    verdict = "临时暂停";
+                } else if (cfg.temp_run_until && new Date(cfg.temp_run_until) > now) {
+                    const dt = new Date(cfg.temp_run_until).toLocaleString();
+                    tempText = `▶️ <strong>临时强行运行中</strong>，将持续至 ${dt}`;
+                    badgeClass = "schmgr-badge-run";
+                    verdict = "临时强行运行";
+                }
+
+                tempStatusAlert.innerHTML = tempText;
+
+                // 结合实时运行状态 (SCHEDULESTOP, HANDLEPUSH, SCHEDULEON, schedule_match)
+                const isStop = rt.SCHEDULESTOP;
+                const isPush = rt.HANDLEPUSH;
+                const isOnOff = rt.SCHEDULEON;
+                const matchResult = rt.schedule_match;
+
+                // 更新主判定结果卡片
+                if (matchResult) {
+                    verdict = "时间已匹配 (Match)";
+                } else {
+                    verdict = "时间未匹配 (Unmatched)";
+                }
+
+                if (isStop) {
+                    badgeClass = "schmgr-badge-paused";
+                    verdict = "调度已暂停/停止";
+                } else if (isPush) {
+                    badgeClass = "schmgr-badge-run";
+                    verdict = "任务正在运行中";
+                }
+
+                masterStatusBadge.className = badgeClass;
+                masterStatusText.textContent = verdict;
+                currentVerdictEl.textContent = verdict;
+                currentVerdictEl.style.color = isStop ? "var(--accent-red)" : (matchResult ? "var(--accent-green)" : "var(--accent-muted)");
+
+                // 更新 schedule_check 返回值展示卡片
+                const valMatchEl = document.getElementById('val-match');
+                valMatchEl.textContent = matchResult ? "True (匹配)" : "False (不匹配)";
+                valMatchEl.style.color = matchResult ? "var(--accent-green)" : "var(--accent-red)";
+
+                // 更新底层状态胶囊
+                document.getElementById('badge-onoff').textContent = `总开关: ${isOnOff ? '🟢 开启' : '🔴 关闭'}`;
+                document.getElementById('badge-push').textContent = `运行状态: ${isPush ? '▶️ 运行中' : '⏸️ 待机'}`;
+                document.getElementById('badge-stop').textContent = `停止状态: ${isStop ? '⏹️ 已停止' : '⚡ 活跃'}`;
+
+                verdictReasonEl.innerHTML = `${tempText}`;
+
+                // 2. 每周循环渲染
+                weeklyContainer.innerHTML = '';
+                const weekly = cfg.weekly || {};
+                Object.keys(weekdayNames).forEach(dayKey => {
+                    const dayName = weekdayNames[dayKey];
+                    const intervals = weekly[dayKey] || [];
+                    const card = document.createElement('div');
+                    card.className = 'day-card';
+                    
+                    let badgeHtml = '';
+                    intervals.forEach((range, idx) => {
+                        badgeHtml += `
+                            <span class="time-badge">
+                                ${range}
+                                <button type="button" onclick="removeWeeklyRange('${dayKey}', ${idx})">&times;</button>
+                            </span>
+                        `;
+                    });
+                    if (intervals.length === 0) {
+                        badgeHtml = '<span style="font-size: 13px; color: var(--text-muted);">暂无时段（全天不调度）</span>';
+                    }
+
+                    card.innerHTML = `
+                        <h4>
+                            <span>${dayName}</span>
+                            <button type="button" class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px;" onclick="addWeeklyRange('${dayKey}')">➕ 添加</button>
+                        </h4>
+                        <div class="time-badge-list" id="list-${dayKey}">
+                            ${badgeHtml}
+                        </div>
+                    `;
+                    weeklyContainer.appendChild(card);
+                });
+
+                // 3. 特定时段表格渲染
+                specTableBody.innerHTML = '';
+                const periods = cfg.specific_periods || [];
+                if (periods.length === 0) {
+                    specTableBody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">暂无特定日期时段特例</td></tr>`;
+                } else {
+                    periods.forEach((p, idx) => {
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `
+                            <td>${p.start || '-'}</td>
+                            <td>${p.end || '-'}</td>
+                            <td>${p.desc || '-'}</td>
+                            <td><button type="button" class="btn btn-danger" style="padding: 4px 10px; font-size: 12px;" onclick="removeSpecPeriod(${idx})">删除</button></td>
+                        `;
+                        specTableBody.appendChild(tr);
+                    });
+                }
+            }
+
+            // 全局挂载操作函数供 HTML onclick 调用
+            window.addWeeklyRange = function(dayKey) {
+                const val = prompt("请输入时间段（格式 HH:MM-HH:MM，例如 09:00-12:00）:", "09:00-12:00");
+                if (!val) return;
+                if (!cachedConfig.weekly) cachedConfig.weekly = {};
+                if (!cachedConfig.weekly[dayKey]) cachedConfig.weekly[dayKey] = [];
+                cachedConfig.weekly[dayKey].push(val.trim());
+                renderAll(cachedConfig);
+            };
+
+            window.removeWeeklyRange = function(dayKey, idx) {
+                if (cachedConfig.weekly && cachedConfig.weekly[dayKey]) {
+                    cachedConfig.weekly[dayKey].splice(idx, 1);
+                    renderAll(cachedConfig);
+                }
+            };
+
+            window.removeSpecPeriod = function(idx) {
+                if (cachedConfig.specific_periods) {
+                    cachedConfig.specific_periods.splice(idx, 1);
+                    renderAll(cachedConfig);
+                }
+            };
+
+            // 保存每周循环
+            document.getElementById('btn-save-weekly').addEventListener('click', () => {
+                fetch('/sche/weekly/set', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ weekly: cachedConfig.weekly })
+                })
+                .then(res => res.json())
+                .then(resData => {
+                    if (resData.status === 'success') {
+                        alert('每周循环配置保存成功！');
+                        loadAll();
+                    } else {
+                        alert('保存失败: ' + (resData.message || '未知错误'));
+                    }
+                })
+                .catch(err => alert('网络异常: ' + err));
+            });
+
+            // 添加特定时段
+            document.getElementById('btn-add-spec').addEventListener('click', () => {
+                const startInput = document.getElementById('spec-start').value;
+                const endInput = document.getElementById('spec-end').value;
+                const descInput = document.getElementById('spec-desc').value;
+
+                if (!startInput || !endInput) {
+                    alert('请完整填写开始和结束时间！');
+                    return;
+                }
+
+                // datetime-local 格式通常为 YYYY-MM-DDTHH:MM，转换为 YYYY-MM-DD HH:MM
+                const formatDt = (s) => s.replace('T', ' ');
+                const newPeriod = {
+                    start: formatDt(startInput),
+                    end: formatDt(endInput),
+                    desc: descInput || '特定时段规划'
+                };
+
+                fetch('/sche/specific/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(newPeriod)
+                })
+                .then(res => res.json())
+                .then(resData => {
+                    if (resData.status === 'success') {
+                        alert('特定时段添加成功！');
+                        document.getElementById('spec-desc').value = '';
+                        loadAll();
+                    } else {
+                        alert('添加失败: ' + (resData.message || '未知错误'));
+                    }
+                })
+                .catch(err => alert('网络异常: ' + err));
+            });
+
+            // 临时暂停
+            document.getElementById('btn-temp-pause').addEventListener('click', () => {
+                const mins = parseInt(document.getElementById('temp-duration').value) || 60;
+                fetch('/sche/pause', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ minutes: mins })
+                })
+                .then(res => res.json())
+                .then(resData => {
+                    if (resData.status === 'success') {
+                        alert(`已成功设置临时暂停 ${mins} 分钟`);
+                        loadAll();
+                    } else {
+                        alert('设置失败');
+                    }
+                });
+            });
+
+            // 临时强行运行
+            document.getElementById('btn-temp-run').addEventListener('click', () => {
+                const mins = parseInt(document.getElementById('temp-duration').value) || 60;
+                fetch('/sche/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ minutes: mins })
+                })
+                .then(res => res.json())
+                .then(resData => {
+                    if (resData.status === 'success') {
+                        alert(`已成功设置临时强行运行 ${mins} 分钟`);
+                        loadAll();
+                    } else {
+                        alert('设置失败');
+                    }
+                });
+            });
+
+            // 取消临时状态
+            document.getElementById('btn-temp-cancel').addEventListener('click', () => {
+                fetch('/sche/cancel', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                })
+                .then(res => res.json())
+                .then(resData => {
+                    if (resData.status === 'success') {
+                        alert('已成功取消所有临时状态');
+                        loadAll();
+                    } else {
+                        alert('取消失败');
+                    }
+                });
+            });
+
+            // 开启总开关
+            document.getElementById('btn-sch-start').addEventListener('click', () => {
+                fetch('/main/sch/start', { method: 'GET' })
+                    .then(() => {
+                        alert('已发送开启总开关指令');
+                        loadAll();
+                    })
+                    .catch(err => alert('操作异常: ' + err));
+            });
+
+            // 关闭总开关
+            document.getElementById('btn-sch-stop').addEventListener('click', () => {
+                fetch('/main/sch/stop', { method: 'GET' })
+                    .then(() => {
+                        alert('已发送关闭总开关指令');
+                        loadAll();
+                    })
+                    .catch(err => alert('操作异常: ' + err));
+            });
+
+            btnRefresh.addEventListener('click', loadAll);
+
+            // 初始化加载
+            loadAll();
+        });
+    </script>
+</body>
+</html>

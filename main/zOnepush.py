@@ -124,6 +124,14 @@ if is_bp_enabled("ap_bp"):
     except Exception as e:
         logger.error("加载 Blueprint [ap_bp] 失败: {}", e)
 
+if is_bp_enabled("sche_bp"):
+    try:
+        from zScheApi import sche_bp
+        app.register_blueprint(sche_bp)
+        logger.success("成功加载并注册 Blueprint: sche_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [sche_bp] 失败: {}", e)
+
 if is_bp_enabled("qbot_bp"):
     try:
         import zQbotApi

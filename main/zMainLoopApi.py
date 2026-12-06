@@ -12,6 +12,14 @@ from zBarkCustom import PerseusErrorMsg, PerseusNotifyMsg
 import zQbotApi
 from zPath import PROJECT_ROOT
 
+try:
+    import zScheApi as scheapi
+except ImportError:
+    try:
+        import scheapi
+    except ImportError:
+        scheapi = None
+
 debugmode = False
 if debugmode :
     from random import randint
@@ -252,6 +260,8 @@ def enter_standby():
         logger.error("兜底窗口隐藏失败: {}", e)
 
 def schedule_check(time_ranges=MYSCHEDULE):
+    if scheapi and hasattr(scheapi, "schedule_check"):
+        return scheapi.schedule_check(time_ranges)
     """
     时间调度判定
 
