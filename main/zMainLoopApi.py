@@ -28,14 +28,39 @@ timer_lock = threading.Lock()
 HANDLEPUSH = True
 FORCESTOP = False
 
-# 关于计划任务
-SCHEDULESTOP = False
-SCHEDULEON = True
-MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
-
 BASE_DIR = PROJECT_ROOT
 STATS_FILE = os.path.join(BASE_DIR, "servercache", "stats.json")
+SCHEDULE_CACHE_FILE = os.path.join(BASE_DIR, "servercache", "schedule_status.json")
 stats_lock = threading.Lock()
+schedule_cache_lock = threading.Lock()
+
+def load_schedule_status():
+    """从 servercache 读取 SCHEDULEON 状态，若无缓存文件则默认返回 True"""
+    os.makedirs(os.path.dirname(SCHEDULE_CACHE_FILE), exist_ok=True)
+    if os.path.exists(SCHEDULE_CACHE_FILE):
+        try:
+            with open(SCHEDULE_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and "scheduleon" in data:
+                    return bool(data["scheduleon"])
+        except Exception as e:
+            logger.warning(f"⚠️ 读取定时调度状态缓存失败: {e}")
+    return True
+
+def save_schedule_status(status):
+    """将 SCHEDULEON 状态保存到 servercache"""
+    os.makedirs(os.path.dirname(SCHEDULE_CACHE_FILE), exist_ok=True)
+    try:
+        with schedule_cache_lock:
+            with open(SCHEDULE_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump({"scheduleon": bool(status)}, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.warning(f"⚠️ 保存定时调度状态失败: {e}")
+
+# 关于计划任务
+SCHEDULESTOP = False
+SCHEDULEON = False
+MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
 
 def load_stats():
     os.makedirs(os.path.dirname(STATS_FILE), exist_ok=True)
@@ -455,6 +480,7 @@ def handle_schedule_start():
     global SCHEDULEON
 
     SCHEDULEON = True
+    save_schedule_status(SCHEDULEON)
     schedule_check(MYSCHEDULE)
 
     return format_response({
@@ -469,6 +495,7 @@ def handle_schedule_stop():
     global SCHEDULEON
 
     SCHEDULEON = False
+    save_schedule_status(SCHEDULEON)
     schedule_check(MYSCHEDULE)
 
     return format_response({

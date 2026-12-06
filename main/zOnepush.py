@@ -27,11 +27,15 @@ from zLK import crawl_lightnovel_to_epub
 from zConfig import get_config
 import zPlaywrightNew
 from zPath import PROJECT_ROOT
+from zPluginLoader import load_plugins
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
 # 配置请求大小限制
 app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024
+
+# 统一加载和注册 plugin 目录下的插件路由
+load_plugins(app)
 
 if is_bp_enabled("lk_bp"):
     try:
@@ -1661,6 +1665,9 @@ def ensure_sakana_js():
 def main():
     request_admin_privileges(max_retries=5)
     kill_port_process(LISTEN_PORT)
+
+    zMainLoopApi.SCHEDULEON = zMainLoopApi.load_schedule_status()
+    print(f"缓存读取scheduleon={zMainLoopApi.SCHEDULEON}")
     if main_enabled:
         if zMainLoopApi.schedule_check(zMainLoopApi.MYSCHEDULE):
             zMainLoopApi.HANDLEPUSH = True

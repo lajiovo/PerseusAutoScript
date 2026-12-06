@@ -3,6 +3,7 @@ import json
 import os
 
 from config import zGemini
+from plugin import get_qbot_plugins
 
 class MoreCommandSystem:
     """
@@ -12,6 +13,8 @@ class MoreCommandSystem:
         self.data_mgr = data_mgr
         # 默认本地 OnePush 服务端口为 25566，可通过配置调整
         self.api_base_url = "http://127.0.0.1:25566"
+        # 加载 QBot 插件列表（包含字典昵称和处理实例）
+        self.qbot_plugins = get_qbot_plugins()
 
     def handle_command(self, cmd: str, parts: list, sender_openid: str):
         """
@@ -19,6 +22,24 @@ class MoreCommandSystem:
         则处理并返回结果（支持字符串或返回带 msg_type 的 dict）。
         如果未匹配到相关指令，则返回 None，由 QBot 继续按原样分发给 game.py。
         """
+        # 1. 优先遍历加载的 QBot 插件列表，逐个调用其处理实例判断是否命中并回复
+        for p_item in self.qbot_plugins:
+            handler = p_item.get("handler")
+            try:
+                # 兼容支持 handle 方法或直接可调用的实例
+                if hasattr(handler, "handle") and callable(handler.handle):
+                    res = handler.handle(cmd, parts, sender_openid)
+                elif callable(handler):
+                    res = handler(cmd, parts, sender_openid)
+                else:
+                    res = None
+
+                if res is not None:
+                    return res
+            except Exception as e:
+                import zPerseusLogger
+                zPerseusLogger.logger.error(f"QBot 插件 [{p_item.get('name')}] 处理指令异常: {e}")
+
         lower_cmd = cmd.lower()
         
         # 资源监控相关指令：ap, ziyuan, 监控, 资源
