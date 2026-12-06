@@ -1175,7 +1175,7 @@ def handle_restart():
         time.sleep(0.8)
         try:
             python_exe = sys.executable
-            script_path = PROJECT_ROOT
+            script_path = os.path.join(PROJECT_ROOT,"main")
             script_args = " ".join([f'"{arg}"' for arg in sys.argv[1:]])
             
             print(f"🔄 正在通过提权方式重新拉起主服务: python={python_exe}, script={script_path}")

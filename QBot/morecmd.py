@@ -14,7 +14,7 @@ class MoreCommandSystem:
         # 默认本地 OnePush 服务端口为 25566，可通过配置调整
         self.api_base_url = "http://127.0.0.1:25566"
         # 加载 QBot 插件列表（包含字典昵称和处理实例）
-        self.qbot_plugins = get_qbot_plugins()
+        self.qbot_plugins = get_qbot_plugins(self.data_mgr)
 
     def handle_command(self, cmd: str, parts: list, sender_openid: str):
         """
@@ -42,6 +42,10 @@ class MoreCommandSystem:
 
         lower_cmd = cmd.lower()
         
+        # 查询已导入插件指令：plugins, 插件列表
+        if lower_cmd in ("plugins", "插件列表", "qbot_plugins"):
+            return self._get_plugins_status()
+        
         # 资源监控相关指令：ap, ziyuan, 监控, 资源
         if lower_cmd in ("ap", "ziyuan", "监控", "资源"):
             return self._get_resource_status()
@@ -65,6 +69,21 @@ class MoreCommandSystem:
             
         # 未匹配到相关指令
         return None
+
+    def _get_plugins_status(self):
+        """返回当前已成功加载的 QBot 插件列表"""
+        try:
+            if not self.qbot_plugins:
+                return "🧩 【QBot 插件列表】\n当前暂无成功加载的扩展插件。"
+            
+            lines = ["🧩 【已加载的 QBot 插件列表】"]
+            for idx, p in enumerate(self.qbot_plugins, 1):
+                name = p.get("name", "未知插件")
+                folder = p.get("folder", "未知目录")
+                lines.append(f"{idx}. {name} (目录: `{folder}`)")
+            return "\n".join(lines)
+        except Exception as e:
+            return f"❌ 获取已加载插件列表异常: {str(e)}"
 
     def _get_screenshot(self):
         """请求本地 /main/ap/get3 获取最新截图，下载并返回图文消息结构 (msg_type=7)"""
@@ -198,78 +217,3 @@ class MoreCommandSystem:
         
         # 1. 额度与白名单检查
         opsetting = {}
-        if self.data_mgr and hasattr(self.data_mgr, "get_opsetting"):
-            opsetting = self.data_mgr.get_opsetting() or {}
-        
-        op_list = [str(op).upper() for op in opsetting.get("op_list", [])]
-        whitelist = [str(w).upper() for w in opsetting.get("ask_whitelist", [])]
-        
-        sender_upper = str(sender_openid).upper() if sender_openid else ""
-        
-        # 判断是否为 OP 或在白名单中
-        is_privileged = (sender_upper in op_list) or (sender_upper in whitelist)
-        
-        # 获取用户额度字典
-        user_quotas = opsetting.setdefault("ask_quotas", {})
-        default_quota = opsetting.get("default_ask_quota", 1)
-        
-        if not is_privileged:
-            # 检查剩余额度，若未记录则初始化为默认额度 (默认每人 1 次)
-            if sender_upper not in user_quotas:
-                user_quotas[sender_upper] = default_quota
-            
-            current_quota = user_quotas.get(sender_upper, 0)
-            if current_quota <= 0:
-                return "❌ 提问额度已用尽"
-            
-            # 扣减 1 次剩余额度
-            user_quotas[sender_upper] = current_quota - 1
-            if self.data_mgr and hasattr(self.data_mgr, "set_opsetting"):
-                self.data_mgr.set_opsetting(opsetting)
-
-        try:
-            response_text = zGemini.call_gemini(prompt=query)
-            if response_text:
-                cleaned_text = response_text.strip()
-                
-                # 参照用户给出的优质样例进行 Markdown 润色和排版格式化：
-                # 包含结构化的标题、分点、粗体和分割线等样式
-                formatted_md = f"### 💡 **[Response]**\n"
-                formatted_md += f"---\n\n"
-                formatted_md += f"**💬 Question**: `{query.strip()}`\n\n"
-                formatted_md += f"---\n\n"
-                formatted_md += f"#### **📋 Answer**\n\n"
-                
-                # 如果返回内容本身未包含清晰的 Markdown 结构，进行段落与分点优化
-                # 确保每一段落和要点清晰呈现
-                paragraphs = cleaned_text.split("\n")
-                processed_lines = []
-                for p in paragraphs:
-                    p_str = p.strip()
-                    if not p_str:
-                        continue
-                    # 如果是以序号或常见列表开头的行，转换为标准的 Markdown 列表
-                    if p_str.startswith(("- ", "* ", "• ")) or (len(p_str) > 2 and p_str[0].isdigit() and p_str[1] in (".", "、", ")")):
-                        processed_lines.append(f"• {p_str.lstrip('-*• 0123456789.)、')} ")
-                    else:
-                        processed_lines.append(p_str)
-                
-                if processed_lines:
-                    formatted_md += "\n\n".join([f"> {line}" if not line.startswith("•") else line for line in processed_lines])
-                else:
-                    formatted_md += f"> {cleaned_text}"
-                
-                #formatted_md += f"\n\n---\n"
-                #formatted_md += f"✨ *由 QBot & Gemini 联合驱动*"
-                
-                # 如果有非 OP 用户成功调用，可以附带显示剩余额度提示
-                if not is_privileged:
-                    rem_quota = user_quotas.get(sender_upper, 0)
-                    formatted_md += f" | 💡 *(剩余可用次数：`{rem_quota}`)*"
-                
-                return formatted_md
-            else:
-                return "❌ 无有效回复"
-        except Exception as e:
-            return f"❌ 调用异常: {str(e)}"
-

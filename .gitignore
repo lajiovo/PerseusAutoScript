@@ -18,6 +18,7 @@ rawrar/
 dshqqbot/
 debug/
 status-plugin-bundle/
+plugin/
 
 # 2. 忽略特定扩展名的文件
 *.log
@@ -40,3 +41,5 @@ sakana.js
 config.toml
 blueprint_config.toml
 zDSHSdk.py
+
+!plugin/example
