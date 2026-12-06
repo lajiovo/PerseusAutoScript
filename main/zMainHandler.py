@@ -6,6 +6,68 @@ import zPlaywrightNew
 import zPGRJZ
 import re
 from zBarkCustom import PerseusErrorMsg, PerseusWarningMsg,PerseusNotifyMsg
+from zConfig import get_config
+
+LOG_PATH = get_config("alas.alas_log")
+
+from pathlib import Path
+from datetime import date
+
+def get_latest_alas_log(LOG_PATH=LOG_PATH, lines=10):
+    log_dir = Path(LOG_PATH)
+    today = date.today().isoformat()
+
+    pattern = re.compile(r"^(\d{4}-\d{2}-\d{2})_alas\.txt$")
+    files = []
+
+    for file in log_dir.iterdir():
+        match = pattern.match(file.name)
+        if match:
+            files.append((match.group(1), file))
+
+    if not files:
+        return None
+
+    # 优先今天，否则选择日期最新的
+    latest_file = next(
+        (f for d, f in files if d == today),
+        max(files, key=lambda x: x[0])[1]
+    )
+
+    with latest_file.open("r", encoding="utf-8", errors="replace") as f:
+        content = f.readlines()[-lines:]
+
+    # 日志等级替换
+    level_icons = {
+        "TRACE": "🔬",
+        "DEBUG": "🔍",
+        "INFO": "ℹ️",
+        "SUCCESS": "✅",
+        "WARNING": "⚠️",
+        "ERROR": "❌",
+        "CRITICAL": "🚨",
+    }
+
+    result = []
+
+    for line in content:
+        # 日期剥除，保留时分
+        line = re.sub(
+            r"\d{4}-\d{2}-\d{2} (\d{2}:\d{2}):\d{2}(?:\.\d+)?",
+            r"\1",
+            line
+        )
+
+        # 日志等级替换
+        line = re.sub(
+            r"\|\s*(TRACE|DEBUG|INFO|SUCCESS|WARNING|ERROR|CRITICAL)\s*\|",
+            lambda m: f"| {level_icons[m.group(1)]} |",
+            line
+        )
+
+        result.append(line)
+
+    return "".join(result)
 
 def _md_original(title, body):
     """将原始推送附为 Markdown 代码块。"""
@@ -154,7 +216,7 @@ def Handlepush(msg_dict: dict):
                         print("wtf,这也报错，为什么隐藏失败")
                         PerseusWarningMsg(
                             "Failed to hide mumu window",
-                            f"⚠️ **[隐藏失败]** 尝试隐藏 MuMu 窗口失败，请检查模拟器状态。\n\n{raw_msg}",
+                            f"⚠️ **[隐藏失败]** 尝试隐藏 MuMu 窗口失败，请检查模拟器状态。\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                         )
                     else:
                         print("已确保窗口无问题")
@@ -166,7 +228,7 @@ def Handlepush(msg_dict: dict):
                     print(" -> 触发机制: 需要人工接管 (RequestHumanTakeover)")
                     PerseusWarningMsg(
                         "Human Takeover Requested",
-                        f"⚠️ **[接管请求]** AzurPilot 请求人工干预。\n\n> 🔄 **正在尝试自动恢复流程...**\n\n{raw_msg}",
+                        f"⚠️ **[接管请求]** AzurPilot 请求人工干预。\n\n> 🔄 **正在尝试自动恢复流程...**\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                     )
 
                     print("[执行动作] 调用 Alas & MuMu 检查恢复流程...")
@@ -174,14 +236,14 @@ def Handlepush(msg_dict: dict):
                         print("[修复结果] ❌ 修复失败，需人工干预")
                         PerseusErrorMsg(
                             "Recovery Failed",
-                            f"❌ **[恢复失败]** 自动恢复流程已结束，但未能解决问题，需人工干预！\n\n{raw_msg}",
+                            f"❌ **[恢复失败]** 自动恢复流程已结束，但未能解决问题，需人工干预！\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                         )
                         return False
                     else:
                         print("[修复结果] 清除障碍，运行恢复正常！")
                         PerseusNotifyMsg(
                             "Recovery Successful",
-                            f"✅ **[恢复成功]** AzurPilot 问题已成功解决，恢复正常运行。\n\n{raw_msg}",
+                            f"✅ **[恢复成功]** AzurPilot 问题已成功解决，恢复正常运行。\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                         )
 
                 elif (
@@ -191,7 +253,7 @@ def Handlepush(msg_dict: dict):
                     print(" -> 触发机制: 模拟器未运行 (EmulatorNotRunningError)")
                     PerseusWarningMsg(
                         "Emulator Stopped",
-                        f"⚠️ **[模拟器异常]** 检测到模拟器停止运行，正在尝试重启并检查状态...\n\n{raw_msg}",
+                        f"⚠️ **[模拟器异常]** 检测到模拟器停止运行，正在尝试重启并检查状态...\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                     )
 
                     print("[执行动作] 清理并重启隐藏 MuMu 模拟器...")
@@ -224,7 +286,7 @@ def Handlepush(msg_dict: dict):
                     print(" -> 触发机制:模拟器离线")
                     PerseusWarningMsg(
                         "Emulator offline",
-                        f"⚠️ **[模拟器离线]** 检测到模拟器已离线，正在重新拉起...\n\n{raw_msg}",
+                        f"⚠️ **[模拟器离线]** 检测到模拟器已离线，正在重新拉起...\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                     )
 
                     print("[执行动作] 清理并重启隐藏 MuMu 模拟器...")
@@ -251,7 +313,7 @@ def Handlepush(msg_dict: dict):
                     print(" -> 触发机制: 未知警告/错误")
                     PerseusWarningMsg(
                         "Unknown Error Detected",
-                        f"⚠️ **[未知异常]** 检测到非预期错误，正在尝试通用的自动恢复流程...\n\n{raw_msg}",
+                        f"⚠️ **[未知异常]** 检测到非预期错误，正在尝试通用的自动恢复流程...\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                     )
 
                     print("[执行动作] 调用 Alas & MuMu 检查恢复流程...")
@@ -259,7 +321,7 @@ def Handlepush(msg_dict: dict):
                         print("[修复结果] ❌ 未知错误修复失败")
                         PerseusErrorMsg(
                             "Recovery Failed",
-                            f"❌ **[恢复失败]** 无法自动解决该未知错误，请手动检查日志。\n\n{raw_msg}",
+                            f"❌ **[恢复失败]** 无法自动解决该未知错误，请手动检查日志。\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                         )
                         return False
                     else:
@@ -390,6 +452,7 @@ def Handlepush(msg_dict: dict):
                         f"📌 **[任务执行报告]**\n"
                         f"- **任务名称**: `{task_name}`\n"
                         f"- **执行状态**: {status_str}"
+                        f"\n\n```Log:\n{get_latest_alas_log()}\n```"
                     )
 
                     print(f" -> 解析成功: 任务={task_name}, 存在警告={has_warning}")
@@ -539,4 +602,5 @@ def handlerun(data: dict):
 
 
 if __name__ == "__main__":
-    run_alas_mumu_check()
+    # run_alas_mumu_check()
+    print(f"\n\n```Log:\n{get_latest_alas_log()}\n```")

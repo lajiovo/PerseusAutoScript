@@ -8,6 +8,8 @@ socks = "socks://xx.xx"
 alas_path = "D:\\???\\AzurPilot\\alas-launcher.exe"
 # 备用
 alas_launcher = "alas-launcher.exe"
+# 日志文件夹
+alas_log = "D:\\???\\AzurPilot\\log"
 # Alas 启动器目录
 alas_floder = "D:\\???\\AzurPilot"
 # 进程名称
