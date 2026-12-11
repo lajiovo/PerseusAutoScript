@@ -169,6 +169,8 @@ model = "gemini-flash-lite-latest"
 
 [dsh]
 exe = "D:\\???\\DeepSeek Harness.exe"
+[dsh.sdk]
+dsh_cli = "D:\\???\\dsh\\resources\\runtime\\cli\\bin\\dsh.cmd"
 
 [logger]
 # 指定日志文件夹名称
@@ -179,14 +181,3 @@ log_file_name = "app.log"
 max_bytes = 524288
 # 最多保留分卷备份数量
 backup_count = 10
-
-[banmumu]
-# 不用则不需要配置
-# 需要停止并禁用的系统服务
-service_name = "MuMuRemoteService"
-[banmumu.folder_targets]
-dir = "C:\\Users\\???\\AppData\\Roaming\\Netease\\MuMuPlayer\\data"
-items = ["ProgramAds", "startupImage", "msgCenter"]
-[banmumu.file_targets]
-dir = "D:\\???\\Mumu'sFloder\\MuMuPlayer\\nx_main"
-items = ["MuMuNxService.exe", "MuMuNxUpdater.exe", "MumuRemoteHealthd.exe"]

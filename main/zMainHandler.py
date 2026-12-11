@@ -209,7 +209,7 @@ def Handlepush(msg_dict: dict):
                     print(" -> 触发机制: 自动重启流程（轻度异常）")
                     PerseusNotifyMsg(
                         "Auto-restart Triggered",
-                        f"🔄 **[自动重启]** **AzurPilot** 正在自动重启游戏...\n\n{raw_msg}",
+                        f"🔄 **[自动重启]** **AzurPilot** 正在自动重启游戏...\n\n{raw_msg}\n\n```Log:\n{get_latest_alas_log()}\n```",
                     )
                     print("保险起见，确保隐藏窗口先")
                     if not zMumu.hidemumu()[0]:
