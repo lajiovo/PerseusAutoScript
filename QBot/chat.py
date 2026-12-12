@@ -30,6 +30,23 @@ MAX_OCR_IMAGE_BYTES = 10 * 1024 * 1024
 
 # 匹配 QQ 表情标签，例如 <faceType=3,faceId="532",ext="..."> 和 <faceType=6,faceId="0",ext="...">
 QQ_FACE_PATTERN = re.compile(r"<faceType=\d+[^>]*>", re.IGNORECASE)
+# QQ 平台不可查看占位消息（不加入聊天记录，不触发聊天回复）
+UNVIEWABLE_MSG_PATTERNS = (
+    "暂不能查看该消息内容",
+    "暂不支持查看该消息",
+    "当前版本暂不支持查看",
+    "该消息暂不支持查看",
+)
+
+
+def is_unviewable_message(text: str) -> bool:
+    """判断是否为 QQ 平台推送的“暂不能查看该消息内容”等占位消息"""
+    if not text:
+        return False
+    stripped = strip_qq_faces(str(text)).strip("[]【】()（） \t\r\n")
+    if not stripped:
+        return False
+    return any(stripped == pat or pat in stripped and len(stripped) <= len(pat) + 6 for pat in UNVIEWABLE_MSG_PATTERNS)
 # OCR 有效字符集：常用中文、英文字母、数字、常见中英文标点
 _OCR_VALID_CHAR_RE = re.compile(
     r"[\u4e00-\u9fffA-Za-z0-9，。！？、；：（）【】《》“”‘’—…,.!?:;()\[\]\"'/%+\-_=@#&*￥$]"
@@ -485,12 +502,16 @@ class ChatSystem:
         except Exception:
             return False
 
-    def get_user_display_name(self, session: dict[str, Any], sender_openid: str) -> str:
-        """获取用户自定义名字（优先当前会话自定义名，其次全局 userinfo nickname）"""
+    def get_user_display_name(
+        self, session: dict[str, Any], sender_openid: str, fallback_nickname: str = ""
+    ) -> str:
+        """获取用户显示名字（优先当前会话 #chat myname 自定义名，其次事件实时群昵称/昵称，最后全局 userinfo）"""
         uid = normalize_id(sender_openid)
         user_names = session.get("user_names") or {}
         if uid in user_names and str(user_names[uid]).strip():
             return str(user_names[uid]).strip()
+        if fallback_nickname and str(fallback_nickname).strip():
+            return str(fallback_nickname).strip()
         if self.data_mgr and hasattr(self.data_mgr, "get_nickname"):
             nick = self.data_mgr.get_nickname(uid, is_group=False)
             if nick and str(nick).strip():
@@ -593,10 +614,11 @@ class ChatSystem:
         sender_openid: str,
         group_id: str = "",
         is_c2c: bool = False,
+        sender_nickname: str = "",
     ) -> bool:
         """将内容静默写入当前 chat 会话的历史记录中（不触发 AI 回复）"""
         clean_content = strip_qq_faces(content)
-        if not clean_content:
+        if not clean_content or is_unviewable_message(clean_content):
             return False
         if not self.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
             return False
@@ -606,7 +628,9 @@ class ChatSystem:
         uid = normalize_id(sender_openid)
 
         if not is_c2c and group_id:
-            display_name = self.get_user_display_name(session, uid)
+            display_name = self.get_user_display_name(
+                session, uid, fallback_nickname=sender_nickname
+            )
             speaker = display_name if display_name else f"群友{uid[-4:]}"
             formatted = f"[{speaker}]: {clean_content}"
         else:
@@ -774,40 +798,54 @@ class ChatSystem:
                 "usage": None,
             }
 
-        # 整理本次待发送的用户输入（自动过滤 QQ 表情标签）
+        # 整理本次待发送的用户输入（自动过滤 QQ 表情标签与不可查看占位消息）
         raw_items: list[dict[str, str]] = []
         if batched_messages:
             for item in batched_messages:
                 cleaned = strip_qq_faces(item.get("text", ""))
-                if cleaned:
+                if cleaned and not is_unviewable_message(cleaned):
                     raw_items.append(
                         {
                             "sender_openid": item.get("sender_openid") or sender_openid,
+                            "sender_nickname": item.get("sender_nickname") or "",
                             "text": cleaned,
                         }
                     )
         elif user_text:
             cleaned = strip_qq_faces(user_text)
-            if cleaned:
-                raw_items.append({"sender_openid": sender_openid, "text": cleaned})
+            if cleaned and not is_unviewable_message(cleaned):
+                raw_items.append(
+                    {
+                        "sender_openid": sender_openid,
+                        "sender_nickname": "",
+                        "text": cleaned,
+                    }
+                )
 
         if not raw_items:
-            _logger.info(f"[ChatSystem] 过滤纯表情/空消息，跳过回复 | session={skey}")
+            _logger.info(f"[ChatSystem] 过滤纯表情/空消息/不可查看消息，跳过回复 | session={skey}")
             return {"ok": False, "text": "", "usage": None, "skipped": True}
 
+        is_group = (not is_c2c) and bool(group_id)
+
         # 格式化本轮用户输入
-        if not is_c2c and group_id:
+        if is_group:
             formatted_lines = []
             for item in raw_items:
                 uid = normalize_id(item["sender_openid"])
-                display_name = self.get_user_display_name(session, uid)
+                display_name = self.get_user_display_name(
+                    session, uid, fallback_nickname=item.get("sender_nickname", "")
+                )
                 speaker = display_name if display_name else f"群友{uid[-4:]}"
                 formatted_lines.append(f"[{speaker}]: {item['text']}")
             user_content = "\n".join(formatted_lines)
             c2c_user_name = ""
         else:
             user_content = "\n".join([item["text"] for item in raw_items])
-            c2c_user_name = self.get_user_display_name(session, sender_openid)
+            fallback_nick = raw_items[-1].get("sender_nickname", "") if raw_items else ""
+            c2c_user_name = self.get_user_display_name(
+                session, sender_openid, fallback_nickname=fallback_nick
+            )
 
         max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
         history = list(session.get("history", []))
@@ -834,6 +872,7 @@ class ChatSystem:
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
             history_summary=session.get("history_summary", ""),
+            is_group=is_group,
         )
 
         _logger.info(

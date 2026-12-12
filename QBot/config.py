@@ -435,7 +435,7 @@ def apply_sdk_patch():
         from botpy.message import C2CMessage, GroupMessage
 
         class PatchedC2CMessage(C2CMessage):
-            """保留 API v2 扩展字段（attachments 完整信息、message_type、message_scene、ark_data、msg_elements）"""
+            """保留 API v2 扩展字段（attachments、author 昵称、mentions、message_type、message_scene、ark_data、msg_elements）"""
 
             def __init__(self, api, event_id, data):
                 super().__init__(api, event_id, data)
@@ -446,9 +446,17 @@ def apply_sdk_patch():
                 self.ark_data = raw.get("ark_data") or {}
                 self.msg_elements = raw.get("msg_elements") or []
                 self.raw_attachments = raw.get("attachments") or []
+                self.raw_author = raw.get("author") or {}
+                self.raw_mentions = raw.get("mentions") or []
+                if hasattr(self, "author") and self.author is not None:
+                    self.author.id = self.raw_author.get("id")
+                    self.author.username = self.raw_author.get("username", "")
+                    self.author.avatar = self.raw_author.get("avatar", "")
+                    self.author.bot = bool(self.raw_author.get("bot", False))
+                    self.author.union_openid = self.raw_author.get("union_openid", "")
 
         class PatchedGroupMessage(GroupMessage):
-            """保留 API v2 扩展字段（attachments 完整信息、message_type、message_scene、ark_data、msg_elements）"""
+            """保留 API v2 扩展字段（attachments、author 群昵称/角色、mentions 完整字段、message_type、message_scene、ark_data、msg_elements）"""
 
             def __init__(self, api, event_id, data):
                 super().__init__(api, event_id, data)
@@ -459,6 +467,17 @@ def apply_sdk_patch():
                 self.ark_data = raw.get("ark_data") or {}
                 self.msg_elements = raw.get("msg_elements") or []
                 self.raw_attachments = raw.get("attachments") or []
+                self.raw_author = raw.get("author") or {}
+                self.raw_mentions = raw.get("mentions") or []
+                self.union_group_openid = raw.get("union_group_openid", "")
+                if hasattr(self, "author") and self.author is not None:
+                    self.author.id = self.raw_author.get("id")
+                    self.author.username = self.raw_author.get("username", "")
+                    self.author.member_nickname = self.raw_author.get("member_nickname", "")
+                    self.author.member_role = self.raw_author.get("member_role", "")
+                    self.author.avatar = self.raw_author.get("avatar", "")
+                    self.author.bot = bool(self.raw_author.get("bot", False))
+                    self.author.union_openid = self.raw_author.get("union_openid", "")
 
         def parse_c2c_message_create(self, payload):
             _message = PatchedC2CMessage(self.api, payload.get("id", None), payload.get("d", {}))

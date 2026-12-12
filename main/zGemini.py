@@ -68,12 +68,24 @@ PRESET_PERSONAS: dict[str, dict[str, str]] = {
 }
 
 
+GROUP_CHAT_STYLE_PROMPT = (
+    "【群聊多人群体对话规则】\n"
+    "1. 你当前身处一个多人【群聊】中，而不是一对一私聊！请用轻松自然的群友口吻聊天，不要用一对一专属私聊/客服式的腻歪或独白语气。\n"
+    "2. 群里有多位成员在发言，每条消息会标明发送者昵称（如 [张三]）、被 @ 的对象以及【引用回复】的对象与内容。\n"
+    "3. 务必先看清说话对象再决定怎么回：\n"
+    "   - 如果消息里明确 @ 了其他群友、或者【引用了其他群友的消息】、或者上下文明显是群友之间的互聊，说明对方并不是在直接对你说话，千万不要自作多情以为是在问你、夸你或吐槽你！\n"
+    "   - 只有当消息明确 @ 你、引用了你（机器人）之前说的话、或者话题面向全群/指向你时，才以当事人的身份直接回应；其余情况以群里一员的身份自然接茬、顺口搭话或旁观调侃即可，简短自然不抢戏。\n"
+    "4. 特别留意上下文中标注的【引用消息】来源，严格区分对方引用的是“你（机器人）”的话还是“其他群友”的话。"
+)
+
+
 def build_system_instruction(
     persona_cfg: dict[str, Any] | None = None,
     user_name: str = "",
     history_summary: str = "",
+    is_group: bool = False,
 ) -> str:
-    """结合自定义人设、角色名、用户自定义名字、历史压缩摘要与长期记忆构建系统提示词"""
+    """结合自定义人设、角色名、群聊/私聊场景规则、用户自定义名字、历史压缩摘要与长期记忆构建系统提示词"""
     cfg = persona_cfg or {}
     preset_key = cfg.get("preset", "default")
     preset = PRESET_PERSONAS.get(preset_key, PRESET_PERSONAS["default"])
@@ -88,10 +100,15 @@ def build_system_instruction(
         f"【角色身份】你的名字是「{role_name}」。",
         f"【核心人设】{persona_desc}",
     ]
-    if user_name:
-        lines.append(f"【当前对话者名字】对方自定义的名字是「{user_name}」。")
-    if user_call:
-        lines.append(f"【称呼方式】你通常称呼对方为「{user_call}」。")
+    if is_group:
+        lines.append(GROUP_CHAT_STYLE_PROMPT)
+        if user_call:
+            lines.append(f"【群内称呼偏好】在直接回应群友时，可酌情参考称呼「{user_call}」，但优先使用群友各自的昵称以区分不同的人。")
+    else:
+        if user_name:
+            lines.append(f"【当前对话者名字】对方自定义的名字是「{user_name}」。")
+        if user_call:
+            lines.append(f"【称呼方式】你通常称呼对方为「{user_call}」。")
     if history_summary:
         lines.append(f"【过往对话摘要】\n{history_summary.strip()}")
     if memories:

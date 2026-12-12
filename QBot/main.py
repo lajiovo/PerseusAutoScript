@@ -2,6 +2,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 import os
+import re
 import time
 import logging
 
@@ -18,7 +19,7 @@ from config import (
     apply_sdk_patch,
 )
 from game import GameSystem
-from chat import strip_qq_faces
+from chat import is_unviewable_message, strip_qq_faces
 from morecmd import MoreCommandSystem
 from opcmd import handle_op_command
 from server import start_http_servers
@@ -50,6 +51,11 @@ class MyClient(botpy.Client):
         self._seen_msg_keys = OrderedDict()
         self._seen_msg_max_size = 1000
         self._seen_msg_ttl = 300.0
+        # msg_idx -> 发送者/内容索引缓存（用于精准识别引用消息的原发送者）
+        self._msg_idx_cache = OrderedDict()
+        self._msg_idx_cache_max = 1000
+        # 各会话最近机器人回复文本（用于辅助识别被引用消息是否出自机器人）
+        self._recent_bot_replies = {}
         # 实例化 YunzaiWSClient
         self.youzai_mgr = YunzaiWSClient(self)
         
@@ -869,6 +875,7 @@ class MyClient(botpy.Client):
                     content=reply_text,
                     msg_id=msg_id,
                 )
+                self._record_bot_reply_text(sender_openid, reply_text)
                 self.data_mgr.append_c2c_message(
                     user_id=sender_openid, content=reply_text, role="assistant"
                 )
@@ -878,6 +885,7 @@ class MyClient(botpy.Client):
                     content=reply_text,
                     msg_id=msg_id,
                 )
+                self._record_bot_reply_text(group_id, reply_text)
                 self.data_mgr.append_group_message(
                     group_id=group_id, user_id="BOT", content=reply_text, role="assistant"
                 )
@@ -892,16 +900,17 @@ class MyClient(botpy.Client):
         msg_id: str,
         group_id: str = "",
         is_c2c: bool = False,
+        sender_nickname: str = "",
     ):
-        """非指令消息在 chat 模式下过滤表情，并在 5s 内合并多条消息后一起转发给聊天模块"""
+        """非指令消息在 chat 模式下过滤表情与不可查看占位消息，并在 5s 内合并多条消息后一起转发给聊天模块"""
         if not content or not self.data_mgr.is_system_active():
             return
 
-        # 过滤 QQ 表情标签（如 <faceType=3,...>），纯表情不加入聊天记录也不触发回复
+        # 过滤 QQ 表情标签与“暂不能查看该消息内容”占位消息
         clean_content = strip_qq_faces(content)
-        if not clean_content:
+        if not clean_content or is_unviewable_message(clean_content):
             logging.info(
-                f"[ChatMode] 忽略纯表情消息 | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+                f"[ChatMode] 忽略纯表情或不可查看消息 | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
             )
             return
 
@@ -917,12 +926,17 @@ class MyClient(botpy.Client):
         skey = chat_sys.get_session_key(sender_openid, group_id, is_c2c)
         now_ts = time.time()
         buf = self._chat_buffers.get(skey)
+        msg_item = {
+            "sender_openid": sender_openid,
+            "sender_nickname": sender_nickname,
+            "text": clean_content,
+        }
         if buf:
             old_task = buf.get("task")
             if old_task and not old_task.done():
                 old_task.cancel()
             gap = now_ts - float(buf.get("last_ts", now_ts))
-            buf["messages"].append({"sender_openid": sender_openid, "text": clean_content})
+            buf["messages"].append(msg_item)
             buf["sender_openid"] = sender_openid
             buf["group_id"] = group_id
             buf["msg_id"] = msg_id
@@ -933,7 +947,7 @@ class MyClient(botpy.Client):
             )
         else:
             buf = {
-                "messages": [{"sender_openid": sender_openid, "text": clean_content}],
+                "messages": [msg_item],
                 "sender_openid": sender_openid,
                 "group_id": group_id,
                 "msg_id": msg_id,
@@ -1045,33 +1059,194 @@ class MyClient(botpy.Client):
         return f"[卡片:{ark_name}] {detail}".strip() if detail else f"[卡片:{ark_name}]"
 
     @classmethod
-    def _collect_msg_elements(cls, elements: list, depth: int = 0) -> list[str]:
-        """递归提取 msg_elements（如 message_type=103 引用消息）中的文本与摘要"""
+    def _collect_msg_elements(cls, elements: list, depth: int = 0) -> list[dict]:
+        """递归提取 msg_elements（如 message_type=103 引用消息）中的文本、摘要与 msg_idx"""
         if not isinstance(elements, list) or depth > 4:
             return []
         collected = []
         for elem in elements:
             if not isinstance(elem, dict):
                 continue
+            elem_idx = str(elem.get("msg_idx") or "").strip()
+            elem_parts = []
             elem_content = strip_qq_faces(str(elem.get("content") or ""))
-            if elem_content:
-                collected.append(elem_content)
+            if elem_content and not is_unviewable_message(elem_content):
+                elem_parts.append(elem_content)
             elem_ark = cls._format_ark_summary(elem.get("ark_data") or {})
             if elem_ark:
-                collected.append(elem_ark)
+                elem_parts.append(elem_ark)
             elem_atts = elem.get("attachments") or []
             for raw_att in elem_atts:
                 att = cls._normalize_attachment(raw_att)
                 if att["asr_refer_text"]:
-                    collected.append(f"[语音:{att['asr_refer_text']}]")
+                    elem_parts.append(f"[语音:{att['asr_refer_text']}]")
                 elif att["content_type"].startswith("image/"):
-                    collected.append(f"[图片:{att['filename'] or 'image'}]")
+                    elem_parts.append(f"[图片:{att['filename'] or 'image'}]")
                 elif att["filename"]:
-                    collected.append(f"[附件:{att['filename']}]")
+                    elem_parts.append(f"[附件:{att['filename']}]")
+            if elem_parts:
+                collected.append({"msg_idx": elem_idx, "text": " ".join(elem_parts)})
             nested = elem.get("msg_elements") or []
             if nested:
                 collected.extend(cls._collect_msg_elements(nested, depth + 1))
         return collected
+
+    @staticmethod
+    def _extract_author_nickname(message, is_c2c: bool = False) -> str:
+        """从事件 author 中提取用户昵称（群聊优先 member_nickname，其次 username；私聊优先 username）"""
+        raw_author = getattr(message, "raw_author", None)
+        author = getattr(message, "author", None)
+
+        def _get_field(name: str) -> str:
+            val = ""
+            if isinstance(raw_author, dict):
+                val = str(raw_author.get(name) or "").strip()
+            if not val and author is not None:
+                val = str(getattr(author, name, "") or "").strip()
+            return val
+
+        if is_c2c:
+            return _get_field("username") or _get_field("member_nickname")
+        return _get_field("member_nickname") or _get_field("username")
+
+    def _record_bot_reply_text(self, target_id: str, text: str) -> None:
+        """记录机器人最近发送的回复文本，用于辅助判断引用消息是否出自机器人"""
+        if not target_id or not text:
+            return
+        bucket = self._recent_bot_replies.setdefault(str(target_id), [])
+        bucket.append(text.strip())
+        if len(bucket) > 30:
+            self._recent_bot_replies[str(target_id)] = bucket[-30:]
+
+    def _cache_msg_idx(
+        self,
+        msg_idx: str,
+        sender_id: str,
+        sender_name: str,
+        content: str,
+        is_bot: bool = False,
+    ) -> None:
+        """缓存 msg_idx -> 发送者信息，供后续引用消息精准定位原发送者"""
+        if not msg_idx:
+            return
+        while len(self._msg_idx_cache) >= self._msg_idx_cache_max:
+            self._msg_idx_cache.popitem(last=False)
+        self._msg_idx_cache[msg_idx] = {
+            "sender_id": sender_id,
+            "sender_name": sender_name,
+            "content": content,
+            "is_bot": is_bot,
+        }
+
+    def _parse_mentions_and_rewrite_content(
+        self, message, content: str, group_id: str = ""
+    ) -> dict:
+        """解析群聊 mentions（支持 GroupMentionsUser 全字段），替换 <@openid>/<@all> 为可读昵称并识别是否 @ 机器人"""
+        raw_mentions = getattr(message, "raw_mentions", None)
+        if not raw_mentions:
+            raw_mentions = getattr(message, "mentions", None) or []
+
+        rewritten = content
+        mentioned_bot = False
+        mentioned_all = False
+        mentioned_others = []
+
+        if re.search(r"<@all>", rewritten, flags=re.IGNORECASE):
+            mentioned_all = True
+            rewritten = re.sub(r"<@all>", "@全体成员", rewritten, flags=re.IGNORECASE)
+
+        for m in raw_mentions:
+            if isinstance(m, dict):
+                uid = str(m.get("member_openid") or m.get("id") or "").strip()
+                nick = str(m.get("member_nickname") or m.get("username") or "").strip()
+                is_you = bool(m.get("is_you", False))
+                scope = str(m.get("scope") or "").strip().lower()
+            else:
+                uid = str(getattr(m, "member_openid", None) or getattr(m, "id", None) or "").strip()
+                nick = str(getattr(m, "member_nickname", None) or getattr(m, "username", None) or "").strip()
+                is_you = bool(getattr(m, "is_you", False))
+                scope = str(getattr(m, "scope", "") or "").strip().lower()
+
+            if scope == "all":
+                mentioned_all = True
+                continue
+
+            uid_upper = uid.upper()
+            if uid_upper and nick and not is_you:
+                try:
+                    if not self.data_mgr.get_nickname(uid_upper, is_group=False):
+                        self.data_mgr.set_user_info(uid_upper, {"nickname": nick})
+                except Exception:
+                    pass
+
+            if is_you:
+                mentioned_bot = True
+                replace_label = "@你(机器人)"
+            else:
+                fallback_nick = ""
+                if not nick and uid_upper:
+                    try:
+                        fallback_nick = self.data_mgr.get_nickname(uid_upper, is_group=False) or ""
+                    except Exception:
+                        fallback_nick = ""
+                display = nick or fallback_nick or (f"群友{uid_upper[-4:]}" if uid_upper else "某群友")
+                if display not in mentioned_others:
+                    mentioned_others.append(display)
+                replace_label = f"@{display}"
+
+            if uid:
+                rewritten = re.sub(
+                    rf"<@{re.escape(uid)}>",
+                    replace_label,
+                    rewritten,
+                    flags=re.IGNORECASE,
+                )
+
+        return {
+            "rewritten_content": rewritten.strip(),
+            "mentioned_bot": mentioned_bot,
+            "mentioned_all": mentioned_all,
+            "mentioned_others": mentioned_others,
+        }
+
+    def _build_quote_context(
+        self, extras: dict, target_id: str, is_c2c: bool = False
+    ) -> str:
+        """构造强调引用来源与说话对象的上下文前缀，避免模型误以为引用他人的话是在对自己说"""
+        quote_summary = extras.get("quote_summary") or ""
+        if not quote_summary:
+            return ""
+
+        ref_idx = extras.get("ref_msg_idx") or ""
+        ref_info = self._msg_idx_cache.get(ref_idx) if ref_idx else None
+
+        # 若缓存未命中，尝试与机器人最近发出的回复比对
+        is_ref_bot = False
+        ref_sender_name = ""
+        if ref_info:
+            is_ref_bot = bool(ref_info.get("is_bot", False))
+            ref_sender_name = ref_info.get("sender_name") or ""
+        elif target_id:
+            recent_bot = self._recent_bot_replies.get(str(target_id), [])
+            if any(quote_summary in r or r in quote_summary for r in recent_bot if r):
+                is_ref_bot = True
+
+        if is_c2c:
+            if is_ref_bot:
+                return f"【引用了你之前说的话】: 「{quote_summary}」"
+            return f"【引用了历史消息】: 「{quote_summary}」"
+
+        if is_ref_bot:
+            return f"【引用了你(机器人)之前说的话】: 「{quote_summary}」"
+        if ref_sender_name:
+            return (
+                f"【引用了群友「{ref_sender_name}」的消息（注意：这是在回复「{ref_sender_name}」，并非直接对你说话）】: "
+                f"「{quote_summary}」"
+            )
+        return (
+            f"【引用了群内历史消息（注意结合引用内容判断说话对象，不要误以为是对你说话）】: "
+            f"「{quote_summary}」"
+        )
 
     def _extract_message_extras(self, message) -> dict:
         """读取消息中的附件(attachments)、结构化卡片(ark_data)及引用元素(msg_elements)"""
@@ -1113,15 +1288,25 @@ class MyClient(botpy.Client):
         if ark_summary:
             summary_parts.append(ark_summary)
 
+        scene_ext = self._parse_message_scene_ext(message)
         msg_elements = getattr(message, "msg_elements", None) or []
-        quote_items = self._collect_msg_elements(msg_elements)
+        quote_entries = self._collect_msg_elements(msg_elements)
+        quote_items = [e["text"] for e in quote_entries if e.get("text")]
         quote_summary = " / ".join(quote_items)
+        ref_msg_idx = scene_ext.get("ref_msg_idx", "")
+        if not ref_msg_idx:
+            for e in quote_entries:
+                if e.get("msg_idx"):
+                    ref_msg_idx = e["msg_idx"]
+                    break
         if quote_summary:
             summary_parts.append(f"[引用消息:{quote_summary}]")
 
         return {
             "message_type": getattr(message, "message_type", 0),
-            "scene_ext": self._parse_message_scene_ext(message),
+            "scene_ext": scene_ext,
+            "msg_idx": scene_ext.get("msg_idx", ""),
+            "ref_msg_idx": ref_msg_idx,
             "images": images,
             "voices": voices,
             "videos": videos,
@@ -1185,6 +1370,7 @@ class MyClient(botpy.Client):
             getattr(author, "member_openid", "未知用户") if author else "未知用户"
         )
         sender_openid = str(sender_openid).upper()
+        sender_nick = self._extract_author_nickname(message, is_c2c=False)
         extras = self._extract_message_extras(message)
 
         self.stats_total_messages += 1
@@ -1192,37 +1378,69 @@ class MyClient(botpy.Client):
         if group_id:
             self.active_groups.add(group_id)
 
+        nick_log = f"({sender_nick})" if sender_nick else ""
         extra_log = f" | 附件/扩展: {extras['summary_text']}" if extras["summary_text"] else ""
         logging.info(
-            f"[{event_name}] 群消息 | 群ID: {group_id} | 发送者: {sender_openid} |"
+            f"[{event_name}] 群消息 | 群ID: {group_id} | 发送者: {sender_openid}{nick_log} |"
             f" 内容: {content}{extra_log}"
         )
 
-        # 自动记录接收到的群聊消息（过滤纯 QQ 表情，保留附件摘要）
-        cleaned_record = strip_qq_faces(content)
+        # 回避“暂不能查看该消息内容”等占位消息：不加入聊天记录，不触发聊天
+        unviewable = is_unviewable_message(content)
+        if unviewable and not extras["images"] and not extras["voices"] and not extras["ark_summary"]:
+            logging.info(
+                f"[Filter] 忽略群聊不可查看占位消息，不加入聊天记录 | group={group_id} | user={sender_openid}"
+            )
+            self.save_bot_stats()
+            return
+
+        # 若存在实时群昵称且尚未保存过昵称，则同步写入 userinfo
+        save_nick = None
+        if sender_nick:
+            try:
+                if not self.data_mgr.get_nickname(sender_openid, is_group=False):
+                    save_nick = sender_nick
+            except Exception:
+                save_nick = sender_nick
+
+        # 缓存当前消息的 msg_idx -> 发送者，用于后续引用消息归属识别
+        effective_text_for_cache = "" if unviewable else strip_qq_faces(content)
+        if extras.get("msg_idx") and (effective_text_for_cache or extras["summary_text"]):
+            self._cache_msg_idx(
+                msg_idx=extras["msg_idx"],
+                sender_id=sender_openid,
+                sender_name=sender_nick or f"群友{sender_openid[-4:]}",
+                content=effective_text_for_cache or extras["summary_text"],
+                is_bot=False,
+            )
+
+        # 自动记录接收到的群聊消息（过滤纯 QQ 表情与“暂不能查看该消息内容”，保留附件摘要）
+        cleaned_record = "" if unviewable else strip_qq_faces(content)
         record_parts = [p for p in (cleaned_record, extras["summary_text"]) if p]
         if record_parts:
             self.data_mgr.append_group_message(
                 group_id=group_id,
                 user_id=sender_openid,
                 content=" ".join(record_parts),
+                user_nickname=save_nick,
                 role="user",
             )
 
-        # 如果消息开头为 TARGET_BOT_PREFIX，移除 @ 后自动去除开头的多余空格
-        if content.startswith(TARGET_BOT_PREFIX):
-            content = content[len(TARGET_BOT_PREFIX) :].strip()
+        # 指令解析前处理：移除开头 @机器人 前缀
+        cmd_content = "" if unviewable else content
+        if cmd_content.startswith(TARGET_BOT_PREFIX):
+            cmd_content = cmd_content[len(TARGET_BOT_PREFIX) :].strip()
 
         # 校验并归一化指令前缀，支持 #、/、/# 开头
-        if content.startswith("/#"):
-            content = "#" + content[2:].lstrip("#").strip()
-        elif content.startswith(("#", "/")):
-            content = "#" + content[1:].lstrip("#").strip()
+        if cmd_content.startswith("/#"):
+            cmd_content = "#" + cmd_content[2:].lstrip("#").strip()
+        elif cmd_content.startswith(("#", "/")):
+            cmd_content = "#" + cmd_content[1:].lstrip("#").strip()
 
-        if content.startswith("#"):
+        if cmd_content.startswith("#"):
             self.stats_processed_count += 1
             reply_result = await self.process_command(
-                content, sender_openid, message, group_id, is_c2c=False
+                cmd_content, sender_openid, message, group_id, is_c2c=False
             )
             if reply_result is not None:
                 try:
@@ -1238,6 +1456,7 @@ class MyClient(botpy.Client):
                                 content=reply_text,
                                 msg_id=msg_id
                             )
+                            self._record_bot_reply_text(group_id, reply_text)
                             # 自动记录机器人的文本回复
                             self.data_mgr.append_group_message(
                                 group_id=group_id, user_id="BOT", content=reply_text, role="assistant"
@@ -1253,15 +1472,40 @@ class MyClient(botpy.Client):
                     group_id=group_id, user_id=sender_openid, content=ocr_block, role="user"
                 )
 
-            clean_chat_text = strip_qq_faces(content)
-            if clean_chat_text:
-                chat_payload = content
-                if extras["quote_summary"]:
-                    chat_payload = f"[引用消息: {extras['quote_summary']}]\n{chat_payload}"
+            raw_chat_text = "" if unviewable else content
+            mention_info = self._parse_mentions_and_rewrite_content(
+                message, raw_chat_text, group_id=group_id
+            )
+            rewritten_text = mention_info["rewritten_content"]
+            clean_chat_text = strip_qq_faces(rewritten_text)
+
+            if clean_chat_text and not is_unviewable_message(clean_chat_text):
+                payload_parts = []
+                quote_ctx = self._build_quote_context(extras, group_id, is_c2c=False)
+                if quote_ctx:
+                    payload_parts.append(quote_ctx)
+
+                # 明确标注本条群聊消息的 @ 对象，防止模型把对别人说的话当成对自己说
+                if mention_info["mentioned_others"] and not mention_info["mentioned_bot"]:
+                    others_str = "、".join(mention_info["mentioned_others"])
+                    payload_parts.append(
+                        f"（提示：本条消息 @ 了群友「{others_str}」，并未 @ 你）"
+                    )
+                elif mention_info["mentioned_bot"]:
+                    payload_parts.append("（提示：本条消息明确 @ 了你）")
+
+                payload_parts.append(rewritten_text)
                 if ocr_block:
-                    chat_payload = f"{chat_payload}\n{ocr_block}"
+                    payload_parts.append(ocr_block)
+
+                chat_payload = "\n".join(payload_parts)
                 await self._handle_chat_message(
-                    chat_payload, sender_openid, msg_id, group_id=group_id, is_c2c=False
+                    chat_payload,
+                    sender_openid,
+                    msg_id,
+                    group_id=group_id,
+                    is_c2c=False,
+                    sender_nickname=sender_nick,
                 )
             elif ocr_block:
                 # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
@@ -1273,6 +1517,7 @@ class MyClient(botpy.Client):
                         sender_openid,
                         group_id,
                         False,
+                        sender_nick,
                     )
         self.save_bot_stats()
 
@@ -1287,36 +1532,67 @@ class MyClient(botpy.Client):
             getattr(author, "user_openid", "未知用户") if author else "未知用户"
         )
         sender_openid = str(sender_openid).upper()
+        sender_nick = self._extract_author_nickname(message, is_c2c=True)
         extras = self._extract_message_extras(message)
 
         self.stats_total_messages += 1
         self.stats_received_messages += 1
 
+        nick_log = f"({sender_nick})" if sender_nick else ""
         extra_log = f" | 附件/扩展: {extras['summary_text']}" if extras["summary_text"] else ""
         logging.info(
-            f"[{event_name}] 单聊消息 | 发送者: {sender_openid} | 内容: {content}{extra_log}"
+            f"[{event_name}] 单聊消息 | 发送者: {sender_openid}{nick_log} | 内容: {content}{extra_log}"
         )
 
-        # 自动记录接收到的私聊消息（过滤纯 QQ 表情，保留附件摘要）
-        cleaned_record = strip_qq_faces(content)
+        # 回避“暂不能查看该消息内容”等占位消息：不加入聊天记录，不触发聊天
+        unviewable = is_unviewable_message(content)
+        if unviewable and not extras["images"] and not extras["voices"] and not extras["ark_summary"]:
+            logging.info(
+                f"[Filter] 忽略单聊不可查看占位消息，不加入聊天记录 | user={sender_openid}"
+            )
+            self.save_bot_stats()
+            return
+
+        save_nick = None
+        if sender_nick:
+            try:
+                if not self.data_mgr.get_nickname(sender_openid, is_group=False):
+                    save_nick = sender_nick
+            except Exception:
+                save_nick = sender_nick
+
+        effective_text_for_cache = "" if unviewable else strip_qq_faces(content)
+        if extras.get("msg_idx") and (effective_text_for_cache or extras["summary_text"]):
+            self._cache_msg_idx(
+                msg_idx=extras["msg_idx"],
+                sender_id=sender_openid,
+                sender_name=sender_nick or sender_openid[-4:],
+                content=effective_text_for_cache or extras["summary_text"],
+                is_bot=False,
+            )
+
+        # 自动记录接收到的私聊消息（过滤纯 QQ 表情与“暂不能查看该消息内容”，保留附件摘要）
+        cleaned_record = "" if unviewable else strip_qq_faces(content)
         record_parts = [p for p in (cleaned_record, extras["summary_text"]) if p]
         if record_parts:
             self.data_mgr.append_c2c_message(
                 user_id=sender_openid,
                 content=" ".join(record_parts),
+                user_nickname=save_nick,
                 role="user",
             )
 
         # 校验并归一化指令前缀，支持 #、/、/# 开头
-        if content.startswith("/#"):
-            content = "#" + content[2:].lstrip("#").strip()
-        elif content.startswith(("#", "/")):
-            content = "#" + content[1:].lstrip("#").strip()
+        cmd_content = "" if unviewable else content
+        if cmd_content.startswith("/#"):
+            cmd_content = "#" + cmd_content[2:].lstrip("#").strip()
+        elif cmd_content.startswith(("#", "/")):
+            cmd_content = "#" + cmd_content[1:].lstrip("#").strip()
 
-        if content.startswith("#"):
+        if cmd_content.startswith("#"):
             self.stats_processed_count += 1
             reply_result = await self.process_command(
-                content, sender_openid, message, "", is_c2c=True
+                cmd_content, sender_openid, message, "", is_c2c=True
             )
             if reply_result is not None:
                 try:
@@ -1331,6 +1607,7 @@ class MyClient(botpy.Client):
                                 content=reply_text,
                                 msg_id=msg_id
                             )
+                            self._record_bot_reply_text(sender_openid, reply_text)
                             # 自动记录机器人的文本回复
                             self.data_mgr.append_c2c_message(
                                 user_id=sender_openid, content=reply_text, role="assistant"
@@ -1346,15 +1623,23 @@ class MyClient(botpy.Client):
                     user_id=sender_openid, content=ocr_block, role="user"
                 )
 
-            clean_chat_text = strip_qq_faces(content)
-            if clean_chat_text:
-                chat_payload = content
-                if extras["quote_summary"]:
-                    chat_payload = f"[引用消息: {extras['quote_summary']}]\n{chat_payload}"
+            clean_chat_text = "" if unviewable else strip_qq_faces(content)
+            if clean_chat_text and not is_unviewable_message(clean_chat_text):
+                payload_parts = []
+                quote_ctx = self._build_quote_context(extras, sender_openid, is_c2c=True)
+                if quote_ctx:
+                    payload_parts.append(quote_ctx)
+                payload_parts.append(content)
                 if ocr_block:
-                    chat_payload = f"{chat_payload}\n{ocr_block}"
+                    payload_parts.append(ocr_block)
+                chat_payload = "\n".join(payload_parts)
                 await self._handle_chat_message(
-                    chat_payload, sender_openid, msg_id, group_id="", is_c2c=True
+                    chat_payload,
+                    sender_openid,
+                    msg_id,
+                    group_id="",
+                    is_c2c=True,
+                    sender_nickname=sender_nick,
                 )
             elif ocr_block:
                 # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
@@ -1366,6 +1651,7 @@ class MyClient(botpy.Client):
                         sender_openid,
                         "",
                         True,
+                        sender_nick,
                     )
         self.save_bot_stats()
 
