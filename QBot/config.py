@@ -432,13 +432,51 @@ RUN_TASK_SEMAPHORE = threading.Semaphore(2)
 def apply_sdk_patch():
     try:
         from botpy.connection import ConnectionState
-        if not hasattr(ConnectionState, "parse_group_message_create"):
-            def parse_group_message_create(self, payload):
-                _message = GroupMessage(self.api, payload.get("id", None), payload.get("d", {}))
-                self._dispatch("group_message_create", _message)
-            ConnectionState.parse_group_message_create = parse_group_message_create
-    except Exception:
-        pass
+        from botpy.message import C2CMessage, GroupMessage
+
+        class PatchedC2CMessage(C2CMessage):
+            """保留 API v2 扩展字段（attachments 完整信息、message_type、message_scene、ark_data、msg_elements）"""
+
+            def __init__(self, api, event_id, data):
+                super().__init__(api, event_id, data)
+                raw = data if isinstance(data, dict) else {}
+                self.raw_data = raw
+                self.message_type = raw.get("message_type", 0)
+                self.message_scene = raw.get("message_scene") or {}
+                self.ark_data = raw.get("ark_data") or {}
+                self.msg_elements = raw.get("msg_elements") or []
+                self.raw_attachments = raw.get("attachments") or []
+
+        class PatchedGroupMessage(GroupMessage):
+            """保留 API v2 扩展字段（attachments 完整信息、message_type、message_scene、ark_data、msg_elements）"""
+
+            def __init__(self, api, event_id, data):
+                super().__init__(api, event_id, data)
+                raw = data if isinstance(data, dict) else {}
+                self.raw_data = raw
+                self.message_type = raw.get("message_type", 0)
+                self.message_scene = raw.get("message_scene") or {}
+                self.ark_data = raw.get("ark_data") or {}
+                self.msg_elements = raw.get("msg_elements") or []
+                self.raw_attachments = raw.get("attachments") or []
+
+        def parse_c2c_message_create(self, payload):
+            _message = PatchedC2CMessage(self.api, payload.get("id", None), payload.get("d", {}))
+            self._dispatch("c2c_message_create", _message)
+
+        def parse_group_at_message_create(self, payload):
+            _message = PatchedGroupMessage(self.api, payload.get("id", None), payload.get("d", {}))
+            self._dispatch("group_at_message_create", _message)
+
+        def parse_group_message_create(self, payload):
+            _message = PatchedGroupMessage(self.api, payload.get("id", None), payload.get("d", {}))
+            self._dispatch("group_message_create", _message)
+
+        ConnectionState.parse_c2c_message_create = parse_c2c_message_create
+        ConnectionState.parse_group_at_message_create = parse_group_at_message_create
+        ConnectionState.parse_group_message_create = parse_group_message_create
+    except Exception as e:
+        _log.warning(f"apply_sdk_patch 执行异常: {e}")
 
 
 class BotDataManager:

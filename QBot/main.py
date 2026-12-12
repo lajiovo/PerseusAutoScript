@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections import OrderedDict
 import os
 import time
 import logging
@@ -44,7 +45,11 @@ class MyClient(botpy.Client):
         self.more_cmd_sys = MoreCommandSystem(self.data_mgr)
         # 5秒合并发送防抖缓冲区（按 session_key 独立管理）
         self._chat_buffers = {}
-        self.chat_debounce_seconds = 5.0
+        self.chat_debounce_seconds = 2.0
+        # 消息去重缓存（结合 msg_id + msg_seq + message_scene.ext.msg_idx）
+        self._seen_msg_keys = OrderedDict()
+        self._seen_msg_max_size = 1000
+        self._seen_msg_ttl = 300.0
         # 实例化 YunzaiWSClient
         self.youzai_mgr = YunzaiWSClient(self)
         
@@ -946,33 +951,262 @@ class MyClient(botpy.Client):
         )
 
     # =========================================================================
+    # 5.5 消息去重、附件/卡片/引用解析与 Chat 模式图片 OCR 静默入库
+    # =========================================================================
+    @staticmethod
+    def _parse_message_scene_ext(message) -> dict:
+        """解析 message_scene.ext 中的 key=value 列表（msg_idx, ref_msg_idx, auth_token 等）"""
+        result = {}
+        scene = getattr(message, "message_scene", None)
+        if isinstance(scene, dict):
+            ext_list = scene.get("ext") or []
+        else:
+            ext_list = getattr(scene, "ext", None) or []
+        for item in ext_list:
+            if isinstance(item, str) and "=" in item:
+                k, v = item.split("=", 1)
+                result[k.strip()] = v.strip()
+        return result
+
+    def _is_duplicate_message(self, message) -> bool:
+        """结合 msg_id、msg_seq 与 message_scene.ext.msg_idx 进行事件去重"""
+        msg_id = str(getattr(message, "id", "") or "").strip()
+        if not msg_id:
+            return False
+
+        msg_seq = getattr(message, "msg_seq", None)
+        scene_ext = self._parse_message_scene_ext(message)
+        msg_idx = scene_ext.get("msg_idx", "")
+        dedup_key = (msg_id, str(msg_seq) if msg_seq is not None else "", msg_idx)
+
+        now_ts = time.time()
+        # 清理过期条目
+        while self._seen_msg_keys:
+            oldest_key, oldest_ts = next(iter(self._seen_msg_keys.items()))
+            if now_ts - oldest_ts > self._seen_msg_ttl or len(self._seen_msg_keys) >= self._seen_msg_max_size:
+                self._seen_msg_keys.popitem(last=False)
+            else:
+                break
+
+        if dedup_key in self._seen_msg_keys:
+            logging.info(f"[MsgDedup] 检测到重复推送消息，已忽略 | key={dedup_key}")
+            return True
+
+        self._seen_msg_keys[dedup_key] = now_ts
+        return False
+
+    @staticmethod
+    def _normalize_attachment(att) -> dict:
+        """兼容 dict 与 botpy _Attachments 对象，统一抽取 MessageAttachment 字段"""
+        if isinstance(att, dict):
+            return {
+                "url": str(att.get("url") or "").strip(),
+                "filename": str(att.get("filename") or "").strip(),
+                "width": att.get("width"),
+                "height": att.get("height"),
+                "size": att.get("size"),
+                "content_type": str(att.get("content_type") or "").strip().lower(),
+                "voice_wav_url": str(att.get("voice_wav_url") or "").strip(),
+                "asr_refer_text": str(att.get("asr_refer_text") or "").strip(),
+            }
+        return {
+            "url": str(getattr(att, "url", "") or "").strip(),
+            "filename": str(getattr(att, "filename", "") or "").strip(),
+            "width": getattr(att, "width", None),
+            "height": getattr(att, "height", None),
+            "size": getattr(att, "size", None),
+            "content_type": str(getattr(att, "content_type", "") or "").strip().lower(),
+            "voice_wav_url": str(getattr(att, "voice_wav_url", "") or "").strip(),
+            "asr_refer_text": str(getattr(att, "asr_refer_text", "") or "").strip(),
+        }
+
+    @staticmethod
+    def _format_ark_summary(ark_data: dict) -> str:
+        """提取 ARK 结构化卡片摘要文本"""
+        if not isinstance(ark_data, dict) or not ark_data:
+            return ""
+        ark_name = str(ark_data.get("ark_name") or ark_data.get("ark_type") or "卡片").strip()
+        prompt = str(ark_data.get("prompt") or "").strip()
+        fields = ark_data.get("fields") if isinstance(ark_data.get("fields"), dict) else {}
+        title = str(fields.get("title") or "").strip()
+        desc = str(fields.get("desc") or "").strip()
+        source = str(fields.get("source") or "").strip()
+
+        parts = []
+        if title:
+            parts.append(title)
+        if desc and desc != title:
+            parts.append(desc)
+        if not parts and prompt:
+            parts.append(prompt)
+        if source:
+            parts.append(f"来源:{source}")
+        detail = " | ".join(parts)
+        return f"[卡片:{ark_name}] {detail}".strip() if detail else f"[卡片:{ark_name}]"
+
+    @classmethod
+    def _collect_msg_elements(cls, elements: list, depth: int = 0) -> list[str]:
+        """递归提取 msg_elements（如 message_type=103 引用消息）中的文本与摘要"""
+        if not isinstance(elements, list) or depth > 4:
+            return []
+        collected = []
+        for elem in elements:
+            if not isinstance(elem, dict):
+                continue
+            elem_content = strip_qq_faces(str(elem.get("content") or ""))
+            if elem_content:
+                collected.append(elem_content)
+            elem_ark = cls._format_ark_summary(elem.get("ark_data") or {})
+            if elem_ark:
+                collected.append(elem_ark)
+            elem_atts = elem.get("attachments") or []
+            for raw_att in elem_atts:
+                att = cls._normalize_attachment(raw_att)
+                if att["asr_refer_text"]:
+                    collected.append(f"[语音:{att['asr_refer_text']}]")
+                elif att["content_type"].startswith("image/"):
+                    collected.append(f"[图片:{att['filename'] or 'image'}]")
+                elif att["filename"]:
+                    collected.append(f"[附件:{att['filename']}]")
+            nested = elem.get("msg_elements") or []
+            if nested:
+                collected.extend(cls._collect_msg_elements(nested, depth + 1))
+        return collected
+
+    def _extract_message_extras(self, message) -> dict:
+        """读取消息中的附件(attachments)、结构化卡片(ark_data)及引用元素(msg_elements)"""
+        raw_atts = getattr(message, "raw_attachments", None)
+        if not raw_atts:
+            raw_atts = getattr(message, "attachments", None) or []
+
+        images = []
+        voices = []
+        videos = []
+        files = []
+        summary_parts = []
+
+        img_exts = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+        for item in raw_atts:
+            att = self._normalize_attachment(item)
+            ctype = att["content_type"]
+            fname_lower = att["filename"].lower()
+
+            if ctype.startswith("image/") or (not ctype and fname_lower.endswith(img_exts)):
+                images.append(att)
+                label = att["filename"] or "image"
+                summary_parts.append(f"[图片:{label}]")
+            elif ctype == "voice" or att["voice_wav_url"] or att["asr_refer_text"]:
+                voices.append(att)
+                if att["asr_refer_text"]:
+                    summary_parts.append(f"[语音识别:{att['asr_refer_text']}]")
+                else:
+                    summary_parts.append("[语音]")
+            elif ctype.startswith("video/"):
+                videos.append(att)
+                summary_parts.append(f"[视频:{att['filename'] or 'video'}]")
+            elif att["url"] or att["filename"] or ctype:
+                files.append(att)
+                summary_parts.append(f"[文件:{att['filename'] or ctype or 'file'}]")
+
+        ark_data = getattr(message, "ark_data", None) or {}
+        ark_summary = self._format_ark_summary(ark_data)
+        if ark_summary:
+            summary_parts.append(ark_summary)
+
+        msg_elements = getattr(message, "msg_elements", None) or []
+        quote_items = self._collect_msg_elements(msg_elements)
+        quote_summary = " / ".join(quote_items)
+        if quote_summary:
+            summary_parts.append(f"[引用消息:{quote_summary}]")
+
+        return {
+            "message_type": getattr(message, "message_type", 0),
+            "scene_ext": self._parse_message_scene_ext(message),
+            "images": images,
+            "voices": voices,
+            "videos": videos,
+            "files": files,
+            "ark_summary": ark_summary,
+            "quote_summary": quote_summary,
+            "summary_text": " ".join(summary_parts).strip(),
+        }
+
+    async def _process_chat_image_ocr(
+        self,
+        extras: dict,
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ) -> str:
+        """在 chat 模式下且 OP 开启图像识别开关时，对图片附件执行 OCR 并返回去乱码后的文本"""
+        images = extras.get("images") or []
+        if not images or not self.data_mgr.is_system_active():
+            return ""
+
+        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+        if not chat_sys:
+            return ""
+
+        if not chat_sys.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
+            return ""
+
+        if not chat_sys.is_image_ocr_enabled():
+            logging.info(
+                f"[ChatOCR] OP 图像识别开关已关闭，跳过图片 OCR | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+            )
+            return ""
+
+        image_urls = [img["url"] for img in images if img.get("url")]
+        if not image_urls:
+            return ""
+
+        logging.info(
+            f"[ChatOCR] 开始识别聊天图片文字 | count={len(image_urls)} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+        )
+        ocr_text = await asyncio.to_thread(chat_sys.ocr_image_urls, image_urls)
+        if not ocr_text:
+            logging.info("[ChatOCR] 图片未识别到有效文字（或已作为乱码过滤）")
+            return ""
+
+        return f"[图片识别文字]: {ocr_text}"
+
+    # =========================================================================
     # 6. 事件接收与回调处理 (群消息 & 私聊消息)
     # =========================================================================
     async def _handle_group_msg(self, message: GroupMessage, event_name: str):
-        content = getattr(message, "content", "").strip()
-        group_id = getattr(message, "group_openid", "")
-        msg_id = getattr(message, "id", "")
+        if self._is_duplicate_message(message):
+            return
+
+        content = (getattr(message, "content", "") or "").strip()
+        group_id = getattr(message, "group_openid", "") or ""
+        msg_id = getattr(message, "id", "") or ""
         author = getattr(message, "author", None)
         sender_openid = (
             getattr(author, "member_openid", "未知用户") if author else "未知用户"
         )
-        sender_openid = sender_openid.upper()
+        sender_openid = str(sender_openid).upper()
+        extras = self._extract_message_extras(message)
 
         self.stats_total_messages += 1
         self.stats_received_messages += 1
         if group_id:
             self.active_groups.add(group_id)
 
+        extra_log = f" | 附件/扩展: {extras['summary_text']}" if extras["summary_text"] else ""
         logging.info(
             f"[{event_name}] 群消息 | 群ID: {group_id} | 发送者: {sender_openid} |"
-            f" 内容: {content}"
+            f" 内容: {content}{extra_log}"
         )
 
-        # 自动记录接收到的群聊消息（过滤纯 QQ 表情，不将纯表情加入聊天记录）
+        # 自动记录接收到的群聊消息（过滤纯 QQ 表情，保留附件摘要）
         cleaned_record = strip_qq_faces(content)
-        if cleaned_record:
+        record_parts = [p for p in (cleaned_record, extras["summary_text"]) if p]
+        if record_parts:
             self.data_mgr.append_group_message(
-                group_id=group_id, user_id=sender_openid, content=cleaned_record, role="user"
+                group_id=group_id,
+                user_id=sender_openid,
+                content=" ".join(record_parts),
+                role="user",
             )
 
         # 如果消息开头为 TARGET_BOT_PREFIX，移除 @ 后自动去除开头的多余空格
@@ -1010,33 +1244,67 @@ class MyClient(botpy.Client):
                             )
                 except Exception as e:
                     logging.error(f"指令回复失败: {e}")
-        elif content:
-            await self._handle_chat_message(
-                content, sender_openid, msg_id, group_id=group_id, is_c2c=False
+        else:
+            ocr_block = await self._process_chat_image_ocr(
+                extras, sender_openid, group_id=group_id, is_c2c=False
             )
+            if ocr_block:
+                self.data_mgr.append_group_message(
+                    group_id=group_id, user_id=sender_openid, content=ocr_block, role="user"
+                )
+
+            clean_chat_text = strip_qq_faces(content)
+            if clean_chat_text:
+                chat_payload = content
+                if extras["quote_summary"]:
+                    chat_payload = f"[引用消息: {extras['quote_summary']}]\n{chat_payload}"
+                if ocr_block:
+                    chat_payload = f"{chat_payload}\n{ocr_block}"
+                await self._handle_chat_message(
+                    chat_payload, sender_openid, msg_id, group_id=group_id, is_c2c=False
+                )
+            elif ocr_block:
+                # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
+                chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+                if chat_sys:
+                    await asyncio.to_thread(
+                        chat_sys.append_passive_history,
+                        ocr_block,
+                        sender_openid,
+                        group_id,
+                        False,
+                    )
         self.save_bot_stats()
 
     async def _handle_c2c_msg(self, message: C2CMessage, event_name: str):
-        content = getattr(message, "content", "").strip()
-        msg_id = getattr(message, "id", "")
+        if self._is_duplicate_message(message):
+            return
+
+        content = (getattr(message, "content", "") or "").strip()
+        msg_id = getattr(message, "id", "") or ""
         author = getattr(message, "author", None)
         sender_openid = (
             getattr(author, "user_openid", "未知用户") if author else "未知用户"
         )
-        sender_openid = sender_openid.upper()
+        sender_openid = str(sender_openid).upper()
+        extras = self._extract_message_extras(message)
 
         self.stats_total_messages += 1
         self.stats_received_messages += 1
 
+        extra_log = f" | 附件/扩展: {extras['summary_text']}" if extras["summary_text"] else ""
         logging.info(
-            f"[{event_name}] 单聊消息 | 发送者: {sender_openid} | 内容: {content}"
+            f"[{event_name}] 单聊消息 | 发送者: {sender_openid} | 内容: {content}{extra_log}"
         )
 
-        # 自动记录接收到的私聊消息（过滤纯 QQ 表情，不将纯表情加入聊天记录）
+        # 自动记录接收到的私聊消息（过滤纯 QQ 表情，保留附件摘要）
         cleaned_record = strip_qq_faces(content)
-        if cleaned_record:
+        record_parts = [p for p in (cleaned_record, extras["summary_text"]) if p]
+        if record_parts:
             self.data_mgr.append_c2c_message(
-                user_id=sender_openid, content=cleaned_record, role="user"
+                user_id=sender_openid,
+                content=" ".join(record_parts),
+                role="user",
             )
 
         # 校验并归一化指令前缀，支持 #、/、/# 开头
@@ -1069,10 +1337,36 @@ class MyClient(botpy.Client):
                             )
                 except Exception as e:
                     logging.error(f"单聊指令回复失败: {e}")
-        elif content:
-            await self._handle_chat_message(
-                content, sender_openid, msg_id, group_id="", is_c2c=True
+        else:
+            ocr_block = await self._process_chat_image_ocr(
+                extras, sender_openid, group_id="", is_c2c=True
             )
+            if ocr_block:
+                self.data_mgr.append_c2c_message(
+                    user_id=sender_openid, content=ocr_block, role="user"
+                )
+
+            clean_chat_text = strip_qq_faces(content)
+            if clean_chat_text:
+                chat_payload = content
+                if extras["quote_summary"]:
+                    chat_payload = f"[引用消息: {extras['quote_summary']}]\n{chat_payload}"
+                if ocr_block:
+                    chat_payload = f"{chat_payload}\n{ocr_block}"
+                await self._handle_chat_message(
+                    chat_payload, sender_openid, msg_id, group_id="", is_c2c=True
+                )
+            elif ocr_block:
+                # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
+                chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+                if chat_sys:
+                    await asyncio.to_thread(
+                        chat_sys.append_passive_history,
+                        ocr_block,
+                        sender_openid,
+                        "",
+                        True,
+                    )
         self.save_bot_stats()
 
     async def on_c2c_message_create(self, message: C2CMessage):

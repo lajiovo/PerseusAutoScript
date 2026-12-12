@@ -1,13 +1,15 @@
+import io
 import json
 import logging
 import os
 import re
 import threading
 import time
+import urllib.request
 from datetime import datetime
 from typing import Any
 
-from config import zGemini
+from config import zConfig, zGemini
 
 _logger = logging.getLogger("QBot.chat")
 
@@ -19,9 +21,241 @@ KEEP_RECENT_AFTER_COMPRESS = 20
 QUOTA_COOLDOWN_SECONDS = 60
 # 长期记忆最大保留条数
 MAX_LONG_TERM_MEMORIES = 50
+# 单张/单条消息图片 OCR 最大保留字符数
+MAX_OCR_TEXT_LEN = 800
+# 单条消息最多进行 OCR 的图片数量
+MAX_OCR_IMAGES_PER_MSG = 4
+# 图片下载最大体积（10MB）
+MAX_OCR_IMAGE_BYTES = 10 * 1024 * 1024
 
 # 匹配 QQ 表情标签，例如 <faceType=3,faceId="532",ext="..."> 和 <faceType=6,faceId="0",ext="...">
 QQ_FACE_PATTERN = re.compile(r"<faceType=\d+[^>]*>", re.IGNORECASE)
+# OCR 有效字符集：常用中文、英文字母、数字、常见中英文标点
+_OCR_VALID_CHAR_RE = re.compile(
+    r"[\u4e00-\u9fffA-Za-z0-9，。！？、；：（）【】《》“”‘’—…,.!?:;()\[\]\"'/%+\-_=@#&*￥$]"
+)
+_OCR_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_OCR_ALNUM_WORD_RE = re.compile(r"[A-Za-z0-9]{2,}")
+_OCR_NOISE_RUN_RE = re.compile(r"[|~^`\\¦¬¤§¨°±²³µ¶·¸¹º»¼½¾¿]{2,}")
+_OCR_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\ufeff\ufffd]")
+
+
+def _clean_ocr_line(text: str, avg_conf: float = 80.0) -> str:
+    """对单行 OCR 文本去噪与乱码过滤，若判定为乱码返回空字符串"""
+    if not text:
+        return ""
+    s = _OCR_CTRL_RE.sub("", str(text))
+    s = _OCR_NOISE_RUN_RE.sub(" ", s)
+    s = re.sub(r"[ \t]+", " ", s).strip()
+    # 剥离首尾常见识别噪点符号
+    s = s.strip("|~^`\\¦¬¤§¨°±·_ ")
+    if not s:
+        return ""
+
+    non_space = re.sub(r"\s+", "", s)
+    if not non_space:
+        return ""
+
+    valid_chars = _OCR_VALID_CHAR_RE.findall(non_space)
+    valid_ratio = len(valid_chars) / len(non_space)
+    if valid_ratio < 0.55:
+        return ""
+
+    cjk_count = len(_OCR_CJK_RE.findall(non_space))
+    alnum_words = _OCR_ALNUM_WORD_RE.findall(s)
+
+    # 既没有中文也没有长度>=2的英文/数字词，大概率是噪点碎片
+    if cjk_count == 0 and not alnum_words:
+        return ""
+
+    # 仅 1~2 个字符且置信度偏低时，通常是图片背景误识别
+    if len(non_space) <= 2 and avg_conf < 55.0:
+        return ""
+
+    # 标点/符号占比过高（超过 60%）视为乱码
+    core_count = cjk_count + len(re.findall(r"[A-Za-z0-9]", non_space))
+    if core_count == 0 or (core_count / len(non_space)) < 0.4:
+        return ""
+
+    return s
+
+
+def clean_ocr_text(raw_text: str, default_conf: float = 80.0) -> str:
+    """对多行 OCR 原始文本执行乱码过滤与长度截断"""
+    if not raw_text:
+        return ""
+    cleaned_lines = []
+    for raw_line in str(raw_text).splitlines():
+        line = _clean_ocr_line(raw_line, avg_conf=default_conf)
+        if line:
+            cleaned_lines.append(line)
+    merged = "\n".join(cleaned_lines).strip()
+    if len(merged) > MAX_OCR_TEXT_LEN:
+        merged = merged[:MAX_OCR_TEXT_LEN] + "..."
+    return merged
+
+
+def _join_ocr_line_tokens(sorted_line: list[dict[str, Any]]) -> str:
+    """按位置拼接同行词块：中文之间不加多余空格，英文/数字词之间保留空格"""
+    parts: list[str] = []
+    for item in sorted_line:
+        tok = item["text"]
+        if not parts:
+            parts.append(tok)
+            continue
+        prev = parts[-1]
+        if prev[-1].isascii() and prev[-1].isalnum() and tok[0].isascii() and tok[0].isalnum():
+            parts.append(" " + tok)
+        else:
+            parts.append(tok)
+    return "".join(parts)
+
+
+def _parse_and_merge_ocr_data(data: dict, min_conf: float = 35.0) -> list[tuple[str, float]]:
+    """参考 main/zAlasOCR.py 的行聚类逻辑，解析 pytesseract image_to_data 结果并过滤低置信度乱码词块"""
+    items = []
+    texts = data.get("text") or []
+    confs = data.get("conf") or []
+    lefts = data.get("left") or []
+    tops = data.get("top") or []
+    widths = data.get("width") or []
+    heights = data.get("height") or []
+
+    for i in range(len(texts)):
+        text = str(texts[i]).strip()
+        if not text:
+            continue
+        try:
+            conf = float(confs[i])
+        except (ValueError, TypeError):
+            conf = -1.0
+        if conf < min_conf:
+            continue
+        items.append(
+            {
+                "text": text,
+                "x": int(lefts[i]),
+                "y": int(tops[i]),
+                "w": int(widths[i]),
+                "h": int(heights[i]),
+                "conf": conf,
+            }
+        )
+
+    if not items:
+        return []
+
+    items.sort(key=lambda item: item["y"])
+
+    lines: list[list[dict[str, Any]]] = []
+    current_line = [items[0]]
+    for item in items[1:]:
+        ref_y = current_line[0]["y"]
+        ref_h = max(it["h"] for it in current_line)
+        y_thresh = max(18, int(ref_h * 0.7))
+        if abs(item["y"] - ref_y) < y_thresh:
+            current_line.append(item)
+        else:
+            lines.append(current_line)
+            current_line = [item]
+    lines.append(current_line)
+
+    merged_lines: list[tuple[str, float]] = []
+    for line_items in lines:
+        sorted_line = sorted(line_items, key=lambda item: item["x"])
+        merged_text = _join_ocr_line_tokens(sorted_line)
+        avg_conf = sum(it["conf"] for it in sorted_line) / len(sorted_line)
+        merged_lines.append((merged_text, avg_conf))
+    return merged_lines
+
+
+def ocr_image_bytes(img_bytes: bytes, lang: str = "chi_sim+eng") -> str:
+    """参考 main/zAlasOCR.py 调用 pytesseract 识别图片文字并自动去除乱码"""
+    if not img_bytes:
+        return ""
+    try:
+        import pytesseract
+        from PIL import Image
+    except Exception as e:
+        _logger.error(f"[ChatOCR] 缺少 pytesseract 或 PIL 依赖，无法执行图片识别: {e}")
+        return ""
+
+    try:
+        tesseract_cmd = zConfig.get_config("alasocr.tesseract_cmd")
+        if tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+    except Exception as e:
+        _logger.warning(f"[ChatOCR] 读取 alasocr.tesseract_cmd 失败，使用默认 PATH: {e}")
+
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as img:
+            try:
+                img.seek(0)
+            except Exception:
+                pass
+            rgb_img = img.convert("RGB")
+            w, h = rgb_img.size
+            if w <= 0 or h <= 0:
+                return ""
+            # 过小图片适当放大提升识别率，过大图片缩放避免耗时过长
+            if w < 300 or h < 100:
+                rgb_img = rgb_img.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+            elif max(w, h) > 2400:
+                scale = 2400.0 / max(w, h)
+                rgb_img = rgb_img.resize(
+                    (max(1, int(w * scale)), max(1, int(h * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+
+            try:
+                data = pytesseract.image_to_data(
+                    rgb_img,
+                    lang=lang,
+                    output_type=pytesseract.Output.DICT,
+                )
+            except Exception:
+                data = pytesseract.image_to_data(
+                    rgb_img,
+                    lang="eng",
+                    output_type=pytesseract.Output.DICT,
+                )
+
+        merged_lines = _parse_and_merge_ocr_data(data, min_conf=35.0)
+        cleaned_lines = []
+        for line_text, avg_conf in merged_lines:
+            cleaned = _clean_ocr_line(line_text, avg_conf=avg_conf)
+            if cleaned:
+                cleaned_lines.append(cleaned)
+
+        result = "\n".join(cleaned_lines).strip()
+        if len(result) > MAX_OCR_TEXT_LEN:
+            result = result[:MAX_OCR_TEXT_LEN] + "..."
+        return result
+    except Exception as e:
+        _logger.error(f"[ChatOCR] 图片 OCR 识别异常: {e}")
+        return ""
+
+
+def ocr_image_from_url(url: str, timeout: int = 10) -> str:
+    """下载附件图片并执行 OCR 文字识别"""
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        return ""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            img_bytes = resp.read(MAX_OCR_IMAGE_BYTES + 1)
+        if len(img_bytes) > MAX_OCR_IMAGE_BYTES:
+            _logger.warning(f"[ChatOCR] 图片超过大小限制 ({MAX_OCR_IMAGE_BYTES} bytes)，跳过 OCR")
+            return ""
+        text = ocr_image_bytes(img_bytes)
+        _logger.info(f"[ChatOCR] URL 识别完成 | len={len(text)} | preview={text[:60]!r}")
+        return text
+    except Exception as e:
+        _logger.error(f"[ChatOCR] 下载图片失败: {e}")
+        return ""
 
 
 def strip_qq_faces(text: str) -> str:
@@ -53,6 +287,7 @@ def get_chat_config(data_mgr) -> dict[str, Any]:
         "allowed_groups": [],
         "allow_all_users": False,
         "allow_all_groups": False,
+        "image_ocr_enabled": True,
     }
     if not data_mgr or not hasattr(data_mgr, "get_opsetting"):
         return default_cfg
@@ -329,6 +564,73 @@ class ChatSystem:
         skey = self.get_session_key(sender_openid, group_id, is_c2c)
         session = self._load_session(skey)
         return bool(session.get("active", False))
+
+    def is_image_ocr_enabled(self) -> bool:
+        """查询 OP 图像识别(OCR)总开关是否开启"""
+        cfg = get_chat_config(self.data_mgr)
+        return bool(cfg.get("image_ocr_enabled", True))
+
+    def ocr_image_urls(self, image_urls: list[str]) -> str:
+        """对一批图片 URL 执行 OCR 并合并有效文字（自动过滤乱码）"""
+        if not image_urls:
+            return ""
+        results = []
+        for idx, url in enumerate(image_urls[:MAX_OCR_IMAGES_PER_MSG], 1):
+            text = ocr_image_from_url(url)
+            if text:
+                if len(image_urls) > 1:
+                    results.append(f"[图{idx}] {text}")
+                else:
+                    results.append(text)
+        merged = "\n".join(results).strip()
+        if len(merged) > MAX_OCR_TEXT_LEN:
+            merged = merged[:MAX_OCR_TEXT_LEN] + "..."
+        return merged
+
+    def append_passive_history(
+        self,
+        content: str,
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ) -> bool:
+        """将内容静默写入当前 chat 会话的历史记录中（不触发 AI 回复）"""
+        clean_content = strip_qq_faces(content)
+        if not clean_content:
+            return False
+        if not self.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
+            return False
+
+        skey = self.get_session_key(sender_openid, group_id, is_c2c)
+        session = self._load_session(skey)
+        uid = normalize_id(sender_openid)
+
+        if not is_c2c and group_id:
+            display_name = self.get_user_display_name(session, uid)
+            speaker = display_name if display_name else f"群友{uid[-4:]}"
+            formatted = f"[{speaker}]: {clean_content}"
+        else:
+            formatted = clean_content
+
+        history = list(session.get("history", []))
+        history.append(
+            {
+                "role": "user",
+                "content": formatted,
+                "sender": uid,
+                "timestamp": datetime.now().isoformat(),
+                "passive": True,
+            }
+        )
+        max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
+        if len(history) > max_hist and not session.get("auto_compress", True):
+            history = history[-max_hist:]
+        session["history"] = history
+        self._save_session(skey, session)
+        _logger.info(
+            f"[ChatSystem] 静默写入聊天记录（不唤起回复） | session={skey} | history_len={len(history)} | preview={clean_content[:60]!r}"
+        )
+        return True
 
     # =========================================================================
     # 上下文压缩与长期记忆提取（支持手动与自动触发）

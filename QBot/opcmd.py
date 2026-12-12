@@ -1110,6 +1110,7 @@ async def handle_op_command(
         if not chat_args or chat_args[0].lower() in ("status", "info", "状态"):
             c2c_on = bool(chat_cfg.get("c2c_enabled", False))
             grp_on = bool(chat_cfg.get("group_enabled", False))
+            ocr_on = bool(chat_cfg.get("image_ocr_enabled", True))
             all_u = bool(chat_cfg.get("allow_all_users", False))
             all_g = bool(chat_cfg.get("allow_all_groups", False))
             users = chat_cfg.get("allowed_users", [])
@@ -1126,6 +1127,7 @@ async def handle_op_command(
                 "-----------------------------------\n"
                 f"• 私聊开关：{'🟢 已开启' if c2c_on else '🔴 已关闭'}\n"
                 f"• 群聊开关：{'🟢 已开启' if grp_on else '🔴 已关闭'}\n"
+                f"• 图像识别(OCR)：{'🟢 已开启' if ocr_on else '🔴 已关闭'}\n"
                 f"• 私聊权限：{'🌐 所有人可聊' if all_u else f'👤 指定白名单 ({len(users)} 人，OP 默认可用)'}\n"
                 f"• 群聊权限：{'🌐 所有群可用' if all_g else f'👥 指定白名单 ({len(groups)} 个群)'}"
                 f"{cur_group_status}\n"
@@ -1136,6 +1138,7 @@ async def handle_op_command(
                 [
                     ("🔴关私聊" if c2c_on else "🟢开私聊", "#op chat c2c off" if c2c_on else "#op chat c2c on"),
                     ("🔴关群聊" if grp_on else "🟢开群聊", "#op chat group off" if grp_on else "#op chat group on"),
+                    ("🔴关识图" if ocr_on else "🟢开识图", "#op chat ocr off" if ocr_on else "#op chat ocr on"),
                 ],
                 [
                     ("👤可聊名单", "#op chat user list"),
@@ -1158,6 +1161,7 @@ async def handle_op_command(
                 "• `#op chat` - 查看当前开关与授权概览\n"
                 "• `#op chat c2c on/off` - 开启/关闭私聊聊天\n"
                 "• `#op chat group on/off` - 开启/关闭群聊聊天\n"
+                "• `#op chat ocr on/off` - 开启/关闭聊天模式图片文字识别 (OCR)\n"
                 "• `#op chat user add <OpenID/@某人>` - 添加可聊用户\n"
                 "• `#op chat user del <OpenID/@某人>` - 移除可聊用户\n"
                 "• `#op chat user list` - 查看可聊用户列表\n"
@@ -1168,6 +1172,30 @@ async def handle_op_command(
                 "• `#op chat group all on/off` - 开启/关闭所有群可用"
             )
             return _format_msg_type_2(content, [[("🔙返回总控", "#op chat")]])
+
+        if action in ("ocr", "img", "image", "识图", "图像识别", "图片识别"):
+            sub_act = chat_args[1].lower() if len(chat_args) > 1 else "status"
+            if sub_act in ("on", "start", "1", "true", "开启"):
+                chat_cfg["image_ocr_enabled"] = True
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 开启聊天图像识别(OCR)")
+                return _format_msg_type_2(
+                    "🟢 **已开启聊天模式图像识别 (OCR)！**\n图片中的文字将自动识别并静默载入聊天记录。",
+                    [[("🔙返回总控", "#op chat")]],
+                )
+            if sub_act in ("off", "stop", "0", "false", "关闭"):
+                chat_cfg["image_ocr_enabled"] = False
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 关闭聊天图像识别(OCR)")
+                return _format_msg_type_2(
+                    "🔴 **已关闭聊天模式图像识别 (OCR)！**",
+                    [[("🔙返回总控", "#op chat")]],
+                )
+            cur_ocr = bool(chat_cfg.get("image_ocr_enabled", True))
+            return _format_msg_type_2(
+                f"🖼️ **图像识别 (OCR) 当前状态**：{'🟢 已开启' if cur_ocr else '🔴 已关闭'}\n用法：`#op chat ocr on` 或 `#op chat ocr off`",
+                [[("🔴关识图" if cur_ocr else "🟢开识图", "#op chat ocr off" if cur_ocr else "#op chat ocr on"), ("🔙返回总控", "#op chat")]],
+            )
 
         if action in ("c2c", "private", "私聊"):
             sub_act = chat_args[1].lower() if len(chat_args) > 1 else ""
