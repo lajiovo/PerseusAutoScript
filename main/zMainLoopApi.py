@@ -315,7 +315,7 @@ def schedule_check(time_ranges=MYSCHEDULE):
                         start_alas_mumu_check_timer()
                         SCHEDULESTOP = False
                         logger.success("Schedule start success")
-                        PerseusNotifyMsg("Schedule start success")
+                        PerseusNotifyMsg("","Schedule start success")
                     except Exception as e:
                         logger.error(f"❌Schedule start error: {e}")
                 else:
@@ -340,7 +340,7 @@ def schedule_check(time_ranges=MYSCHEDULE):
                         stop_timer()
                         SCHEDULESTOP = True
                         logger.success("Schedule stop success")
-                        PerseusNotifyMsg("Schedule stop success")
+                        PerseusNotifyMsg("","Schedule stop success")
                     except Exception as e:
                         logger.error(f"❌Schedule stop error: {e}")
             
