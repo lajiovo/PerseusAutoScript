@@ -54,6 +54,14 @@
                 "icon": "fa-solid fa-gauge-high"
             },
             {
+                "title": "Schedule Manager",
+                "tag": "schmgr",
+                "description": "日程管理",
+                "url": "/main/schmgr.html",
+                "code": "/main/schmgr.html",
+                "icon": "fa-solid fa-gear"
+            },
+            {
                 "title": "iNovel",
                 "tag": "Novel",
                 "description": "iNovel书库",
@@ -110,12 +118,12 @@
         "type": "grid",
         "cards": [
             {
-                "title": "DeepseekHarness",
-                "tag": "dsh",
-                "description": "Deepseek Harness Web",
-                "code": "http://127.0.0.1:3080",
-                "url": "http://127.0.0.1:3080",
-                "icon": "fa-solid fa-laptop-code"
+                "title": "AzurPilot",
+                "tag": "ap",
+                "description": "AzurPilot Webui",
+                "code": "http://127.0.0.1:22267",
+                "url": "http://127.0.0.1:22267",
+                "icon": "fa-solid fa-gamepad"
             }
         ]
     },

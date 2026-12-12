@@ -145,6 +145,14 @@ if is_bp_enabled("qbot_bp"):
 else:
     qbot_enableed = False
 
+if is_bp_enabled("custom_bp"):
+    try:
+        from zCustomApi import custom_bp
+        app.register_blueprint(custom_bp)
+        logger.success("成功加载并注册 Blueprint: custom_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [custom_bp] 失败: {}", e)
+
 # 监听端口
 LISTEN_PORT = get_config("pushserver.listen_port", default=25566)
 

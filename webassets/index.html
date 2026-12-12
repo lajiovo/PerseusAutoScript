@@ -35,49 +35,107 @@
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen flex flex-col transition-colors duration-300 relative overflow-x-hidden">
 
-    <!-- Background Gradient Blobs -->
-    <div class="bg-blob w-96 h-96 rounded-full bg-indigo-400 dark:bg-indigo-900 top-[-100px] left-[-100px]"></div>
-    <div class="bg-blob w-96 h-96 rounded-full bg-cyan-400 dark:bg-cyan-900 bottom-[-100px] right-[-100px]"></div>
-    <div class="bg-blob w-80 h-80 rounded-full bg-purple-400 dark:bg-purple-950 top-[40%] left-[50%] -translate-x-1/2"></div>
+    <!-- Subtle Cyber Grid & Background Gradient Blobs -->
+    <div class="bg-grid-pattern fixed inset-0 pointer-events-none z-[-2]"></div>
+    <div class="bg-blob w-[28rem] h-[28rem] rounded-full bg-indigo-400 dark:bg-indigo-900/80 top-[-120px] left-[-100px]"></div>
+    <div class="bg-blob w-[26rem] h-[26rem] rounded-full bg-cyan-400 dark:bg-cyan-900/70 bottom-[-120px] right-[-100px]"></div>
+    <div class="bg-blob w-80 h-80 rounded-full bg-purple-400 dark:bg-purple-950/80 top-[38%] left-[52%] -translate-x-1/2"></div>
 
     <!-- Navigation Header Bar -->
-    <header class="w-full sticky top-0 z-50 glass-panel border-b border-slate-200/50 dark:border-slate-800/50 px-4 lg:px-8 py-2.5 transition-colors">
-        <div class="max-w-7xl mx-auto flex items-center justify-between">
-            <!-- Brand Logo / Title -->
-            <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20">
-                    <i class="fa-solid fa-compass text-lg"></i>
-                </div>
-                <div>
-                    <h1 class="font-bold text-base leading-tight tracking-tight bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500 bg-clip-text text-transparent">控制中心门户</h1>
-                    <p class="text-[10px] text-slate-500 dark:text-slate-400">Personal Navigation Hub</p>
+    <header class="header-cyber w-full sticky top-0 z-40 glass-panel border-b border-slate-200/60 dark:border-slate-800/70 px-4 lg:px-6 py-2.5 transition-colors">
+        <div class="header-accent-line"></div>
+        <div class="max-w-[1600px] mx-auto flex items-center justify-between gap-3">
+            <!-- Left: Mobile Sidebar Toggle + Brand Logo / Title -->
+            <div class="flex items-center gap-2.5 sm:gap-3">
+                <button id="sidebarToggleBtn" onclick="toggleMobileSidebar()" class="lg:hidden p-2 rounded-xl bg-slate-200/60 dark:bg-slate-800/70 hover:bg-indigo-500/15 text-slate-700 dark:text-slate-200 border border-slate-300/50 dark:border-slate-700/60 transition-all" title="打开侧边导航">
+                    <i class="fa-solid fa-bars text-sm"></i>
+                </button>
+                <div class="relative group flex items-center gap-3">
+                    <div class="brand-badge w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-500 via-purple-500 to-cyan-400 flex items-center justify-center text-white shadow-lg shadow-indigo-500/30 ring-1 ring-white/30">
+                        <i class="fa-solid fa-compass text-lg group-hover:rotate-45 transition-transform duration-500"></i>
+                    </div>
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <h1 class="font-extrabold text-base sm:text-lg leading-tight tracking-tight bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400 bg-clip-text text-transparent">控制中心门户</h1>
+                            <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span> ONLINE
+                            </span>
+                        </div>
+                        <p class="text-[10px] text-slate-500 dark:text-slate-400 tracking-wide uppercase font-medium">Perseus Navigation Hub</p>
+                    </div>
                 </div>
             </div>
 
             <!-- Header Controls -->
-            <div class="flex items-center gap-2 sm:gap-3">
+            <div class="flex items-center gap-2 sm:gap-2.5">
                 <!-- Live Clock Widget -->
-                <div id="liveClock" class="hidden md:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-200/50 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300">
-                    <i class="fa-regular fa-clock text-indigo-500 text-xs"></i>
-                    <span id="clockText">00:00:00</span>
+                <div id="liveClock" class="hidden md:flex items-center gap-2 text-xs font-mono font-semibold px-3 py-1.5 rounded-xl bg-slate-200/60 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border border-slate-300/50 dark:border-slate-700/60 shadow-inner">
+                    <i class="fa-regular fa-clock text-indigo-500 dark:text-cyan-400 text-xs"></i>
+                    <span id="clockText" class="tabular-nums">00:00:00</span>
                 </div>
 
-                <!-- New Tab Toggle Switcher (Optional Button) -->
-                <button id="targetToggleBtn" onclick="toggleNewTabMode()" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-200/60 dark:bg-slate-800/60 hover:bg-slate-300/60 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-300 transition-all border border-slate-300/50 dark:border-slate-700/50" title="点击切换是否在新标签页中打开链接">
+                <!-- New Tab Toggle Switcher -->
+                <button id="targetToggleBtn" onclick="toggleNewTabMode()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-200/60 dark:bg-slate-800/70 hover:bg-slate-300/70 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition-all border border-slate-300/50 dark:border-slate-700/60" title="点击切换是否在新标签页中打开链接">
                     <i id="targetToggleIcon" class="fa-solid fa-arrow-right-to-bracket text-slate-400"></i>
-                    <span id="targetToggleText">当前页打开</span>
+                    <span id="targetToggleText" class="hidden sm:inline">当前页打开</span>
+                </button>
+
+                <!-- Customizer Button -->
+                <button id="openCustomEditorBtn" onclick="openCustomEditor()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-indigo-500/15 via-purple-500/15 to-cyan-500/15 hover:from-indigo-500/25 hover:to-cyan-500/25 text-indigo-600 dark:text-indigo-300 transition-all border border-indigo-500/30 shadow-sm shadow-indigo-500/10" title="自定义主页卡片与区域">
+                    <i class="fa-solid fa-wand-magic-sparkles text-xs"></i>
+                    <span class="hidden sm:inline">自定义</span>
                 </button>
 
                 <!-- Dark Mode Switcher -->
-                <button id="themeToggle" class="p-1.5 rounded-lg bg-slate-200/60 dark:bg-slate-800/60 hover:bg-slate-300/60 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200 transition-all focus:outline-none" title="切换夜间/日间模式">
+                <button id="themeToggle" class="p-2 rounded-xl bg-slate-200/60 dark:bg-slate-800/70 hover:bg-slate-300/70 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 border border-slate-300/50 dark:border-slate-700/60 transition-all focus:outline-none" title="切换夜间/日间模式">
                     <i id="themeIcon" class="fa-solid fa-moon text-sm"></i>
                 </button>
             </div>
         </div>
     </header>
 
-    <!-- Main Content Area -->
-    <main class="flex-grow max-w-7xl w-full mx-auto px-4 lg:px-8 py-6 space-y-6">
+    <!-- App Shell: Side Navigation + Main Content -->
+    <div class="flex-grow max-w-[1600px] w-full mx-auto flex relative">
+        <!-- Mobile Sidebar Backdrop -->
+        <div id="sideNavBackdrop" onclick="closeMobileSidebar()" class="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm hidden lg:hidden"></div>
+
+        <!-- Side Navigation Bar -->
+        <aside id="sideNav" class="side-nav fixed lg:sticky top-0 lg:top-[61px] left-0 z-50 lg:z-20 h-screen lg:h-[calc(100vh-61px)] w-60 -translate-x-full lg:translate-x-0 flex-shrink-0 glass-panel border-r border-slate-200/60 dark:border-slate-800/70 flex flex-col justify-between p-3.5 transition-all duration-300">
+            <div class="space-y-4 overflow-y-auto custom-scrollbar pr-0.5">
+                <div class="flex items-center justify-between px-2 pt-1">
+                    <span class="side-nav-label text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">区域导航</span>
+                    <button onclick="toggleSidebarCollapse()" class="hidden lg:inline-flex p-1 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 transition-colors" title="折叠/展开侧边栏">
+                        <i id="sidebarCollapseIcon" class="fa-solid fa-angles-left text-xs"></i>
+                    </button>
+                    <button onclick="closeMobileSidebar()" class="lg:hidden p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                        <i class="fa-solid fa-xmark text-sm"></i>
+                    </button>
+                </div>
+
+                <!-- Dynamic Side Nav Links -->
+                <nav id="sideNavLinks" class="space-y-1" aria-label="Side Navigation">
+                    <button class="side-nav-item active w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all" data-target="all">
+                        <i class="fa-solid fa-layer-group w-4 text-center"></i>
+                        <span class="side-nav-label truncate">全部区域</span>
+                    </button>
+                </nav>
+            </div>
+
+            <!-- Sidebar Quick Actions -->
+            <div class="pt-3 mt-3 border-t border-slate-200/60 dark:border-slate-800/70 space-y-1.5">
+                <button onclick="openCustomEditor(true)" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/20 transition-all" title="全屏自定义主页">
+                    <i class="fa-solid fa-expand w-4 text-center"></i>
+                    <span class="side-nav-label truncate">全屏自定义</span>
+                </button>
+                <button onclick="loadIndexSystemStatusAndDashboard()" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-all" title="立即刷新监控状态">
+                    <i class="fa-solid fa-rotate w-4 text-center text-emerald-500"></i>
+                    <span class="side-nav-label truncate">刷新监控</span>
+                </button>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <main class="flex-1 min-w-0 px-4 lg:px-8 py-6 space-y-6">
 
         <!-- Category Tabs (Dynamically Loaded from index.json) -->
         <div class="flex justify-center border-b border-slate-200 dark:border-slate-800 pb-2">
@@ -101,7 +159,94 @@
             <span id="toastMsg">信息提示</span>
         </div>
 
+        <!-- Custom Homepage Editor Modal (Supports Fullscreen & Live Preview) -->
+        <div id="customEditorModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md transition-all">
+            <div id="customEditorDialog" class="glass-panel modal-panel w-full max-w-5xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200/60 dark:border-slate-700/60 transition-all duration-300">
+                <!-- Modal Header -->
+                <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200/60 dark:border-slate-800/80">
+                    <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-500 via-purple-600 to-cyan-500 text-white flex items-center justify-center text-sm shadow-md shadow-indigo-500/25">
+                            <i class="fa-solid fa-sliders"></i>
+                        </div>
+                        <div>
+                            <h3 class="font-bold text-sm text-slate-900 dark:text-white">自定义主页导航</h3>
+                            <p class="text-[11px] text-slate-500 dark:text-slate-400">支持实时预览与全屏编辑 · 保存至 servercache/custom/index.json</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <div class="inline-flex rounded-xl bg-slate-200/60 dark:bg-slate-800/80 p-0.5 text-xs">
+                            <button id="editorModeVisualBtn" onclick="switchCustomEditorMode('visual')" class="px-2.5 py-1 rounded-lg font-medium bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm transition-all">可视化</button>
+                            <button id="editorModeJsonBtn" onclick="switchCustomEditorMode('json')" class="px-2.5 py-1 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all">JSON</button>
+                        </div>
+                        <button id="editorPreviewToggleBtn" onclick="toggleCustomPreviewPane()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/25 hover:bg-cyan-500/25 transition-all" title="显示/隐藏实时预览">
+                            <i class="fa-solid fa-eye text-xs"></i>
+                            <span class="hidden sm:inline">实时预览</span>
+                        </button>
+                        <button id="editorFullscreenBtn" onclick="toggleCustomEditorFullscreen()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300/70 dark:hover:bg-slate-700 transition-all" title="切换全屏编辑">
+                            <i id="editorFullscreenIcon" class="fa-solid fa-expand text-xs"></i>
+                            <span id="editorFullscreenText" class="hidden sm:inline">全屏</span>
+                        </button>
+                        <button onclick="closeCustomEditor()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 transition-colors">
+                            <i class="fa-solid fa-xmark text-base"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Modal Body (Split View: Editor + Live Preview) -->
+                <div id="customEditorBody" class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+                    <!-- Left: Editor Pane -->
+                    <div id="customEditorLeftPane" class="flex-1 min-w-0 overflow-y-auto custom-scrollbar p-5 space-y-4">
+                        <!-- Visual Mode -->
+                        <div id="customEditorVisualPane" class="space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div id="editorSectionTabs" class="flex flex-wrap items-center gap-1.5"></div>
+                                <button onclick="addCustomSection()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 border border-indigo-500/20 transition-colors">
+                                    <i class="fa-solid fa-plus"></i> 新增区域
+                                </button>
+                            </div>
+                            <div id="editorSectionDetail" class="space-y-4"></div>
+                        </div>
+
+                        <!-- JSON Mode -->
+                        <div id="customEditorJsonPane" class="hidden space-y-2 h-full flex flex-col">
+                            <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                                <span>直接编辑完整导航 JSON 数组（实时同步预览）：</span>
+                                <button onclick="formatCustomJsonTextarea()" class="text-indigo-600 dark:text-indigo-400 hover:underline">格式化 JSON</button>
+                            </div>
+                            <textarea id="customJsonTextarea" rows="18" spellcheck="false" oninput="onCustomJsonInput()" class="w-full flex-1 min-h-[320px] rounded-xl bg-slate-900/95 text-slate-100 font-mono text-xs p-3.5 border border-slate-700/80 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 custom-scrollbar"></textarea>
+                        </div>
+                    </div>
+
+                    <!-- Right: Live Preview Pane -->
+                    <div id="customEditorPreviewPane" class="hidden lg:w-1/2 border-t lg:border-t-0 lg:border-l border-slate-200/60 dark:border-slate-800/80 bg-slate-100/40 dark:bg-slate-950/40 flex flex-col min-h-0">
+                        <div class="px-4 py-2.5 border-b border-slate-200/60 dark:border-slate-800/80 flex items-center justify-between bg-white/40 dark:bg-slate-900/50">
+                            <span class="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-cyan-500 animate-pulse"></span>
+                                实时预览效果
+                            </span>
+                            <span id="previewStatsBadge" class="text-[10px] font-mono text-slate-500 dark:text-slate-400">0 区域</span>
+                        </div>
+                        <div id="customEditorPreviewContent" class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5"></div>
+                    </div>
+                </div>
+
+                <!-- Modal Footer -->
+                <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-t border-slate-200/60 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/40">
+                    <button onclick="resetCustomIndex()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 border border-rose-500/20 transition-colors">
+                        <i class="fa-solid fa-rotate-left"></i> 恢复默认
+                    </button>
+                    <div class="flex items-center gap-2">
+                        <button onclick="closeCustomEditor()" class="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-slate-700 transition-colors">取消</button>
+                        <button onclick="saveCustomIndex()" class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-md shadow-indigo-500/25 transition-all">
+                            <i class="fa-solid fa-floppy-disk"></i> 保存并应用
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
     </main>
+    </div>
 
     <!-- Footer -->
     <footer class="w-full mt-auto border-t border-slate-200/50 dark:border-slate-800/50 py-4 text-center text-xs text-slate-400">
