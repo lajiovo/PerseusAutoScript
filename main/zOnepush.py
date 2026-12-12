@@ -27,7 +27,7 @@ from zLK import crawl_lightnovel_to_epub
 from zConfig import get_config
 import zPlaywrightNew
 from zPath import PROJECT_ROOT
-from zPluginLoader import load_plugins
+from zPluginLoader import load_plugins, find_plugin_asset
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
@@ -1310,20 +1310,27 @@ def serve_servercache(filepath):
 @app.route("/main/<path:filename>", methods=["GET"])
 def serve_webassets(filename):
     """
-    接收 /main/xxx 请求，安全返回 webassets 目录下的文件；
-    若未指定文件名或文件不存在，则返回 index.html
+    接收 /main/xxx 请求，优先安全返回主服务 webassets 目录下的文件；
+    若主服务未命中，则检查已启用插件的 assets 目录；
+    若仍不存在（例如 SPA 单页路由刷新），统一回退到 index.html
     """
     # 2. 如果路径为空，默认指向 index.html
     if not filename:
         filename = "index.html"
-        
+
     target_path = os.path.join(WEBASSETS_DIR, filename)
-    
-    # 3. 校验目标是否为实际存在的文件
+
+    # 3. 优先校验主服务 webassets 目标是否为实际存在的文件
     if os.path.isfile(target_path):
         return send_from_directory(WEBASSETS_DIR, filename)
-    
-    # 4. 如果请求的文件不存在（例如 SPA 单页路由刷新），统一回退到 index.html
+
+    # 4. 主服务未命中时，检查已启用插件的 assets 静态资源目录
+    plugin_asset = find_plugin_asset(filename)
+    if plugin_asset is not None:
+        asset_dir, rel_path = plugin_asset
+        return send_from_directory(asset_dir, rel_path)
+
+    # 5. 如果请求的文件不存在（例如 SPA 单页路由刷新），统一回退到 index.html
     return send_from_directory(WEBASSETS_DIR, "index.html")
 
 # 4. 新增路由响应接口

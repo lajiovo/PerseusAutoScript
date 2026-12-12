@@ -17,6 +17,7 @@ from config import (
     apply_sdk_patch,
 )
 from game import GameSystem
+from chat import strip_qq_faces
 from morecmd import MoreCommandSystem
 from opcmd import handle_op_command
 from server import start_http_servers
@@ -41,6 +42,9 @@ class MyClient(botpy.Client):
         self.data_mgr = BotDataManager()
         self.game_sys = GameSystem(self.data_mgr)
         self.more_cmd_sys = MoreCommandSystem(self.data_mgr)
+        # 5秒合并发送防抖缓冲区（按 session_key 独立管理）
+        self._chat_buffers = {}
+        self.chat_debounce_seconds = 5.0
         # 实例化 YunzaiWSClient
         self.youzai_mgr = YunzaiWSClient(self)
         
@@ -773,7 +777,24 @@ class MyClient(botpy.Client):
             return yz_res
 
         # ------------------- #morecmd / 前置指令转发 -------------------
-        more_res = self.more_cmd_sys.handle_command(cmd, parts, sender_openid)
+        # 若用户执行 #chat stop，取消当前会话尚未发出的 5s 合并缓冲任务
+        if cmd in ("chat", "聊天") and len(parts) > 1 and parts[1].lower() in ("stop", "off", "停止", "关闭"):
+            chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+            if chat_sys:
+                skey = chat_sys.get_session_key(sender_openid, group_id, is_c2c)
+                buf = self._chat_buffers.pop(skey, None)
+                if buf and buf.get("task") and not buf["task"].done():
+                    buf["task"].cancel()
+                    logging.info(f"[ChatDebounce] 收到 #chat stop，已取消待合并任务 | session={skey}")
+
+        more_res = await asyncio.to_thread(
+            self.more_cmd_sys.handle_command,
+            cmd,
+            parts,
+            sender_openid,
+            group_id,
+            is_c2c,
+        )
         if more_res is not None:
             if isinstance(more_res, dict):
                 await self.send_reply(more_res, target_id, raw_message.id, is_c2c=is_c2c)
@@ -790,6 +811,139 @@ class MyClient(botpy.Client):
 
         # 若返回普通字符串，则交给 _handle_group_msg / _handle_c2c_msg 发送纯文本消息
         return game_res
+
+    async def _flush_chat_buffer_after_delay(self, skey: str, delay: float):
+        """等待防抖窗口结束后，将 5s 内收到的多条消息合并发送给聊天模块"""
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+
+        current_task = asyncio.current_task()
+        buf = self._chat_buffers.get(skey)
+        if not buf or buf.get("task") is not current_task:
+            return
+        self._chat_buffers.pop(skey, None)
+
+        messages = buf.get("messages") or []
+        if not messages:
+            return
+
+        sender_openid = buf.get("sender_openid", "")
+        group_id = buf.get("group_id", "")
+        msg_id = buf.get("msg_id", "")
+        is_c2c = bool(buf.get("is_c2c", False))
+
+        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+        if not chat_sys or not self.data_mgr.is_system_active():
+            return
+        if not chat_sys.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
+            logging.info(f"[ChatDebounce] 窗口结束但聊天模式已关闭，跳过发送 | session={skey}")
+            return
+
+        logging.info(
+            f"[ChatDebounce] 5s 合并窗口结束，开始发送批次 | session={skey} | count={len(messages)}"
+        )
+        self.stats_processed_count += 1
+        try:
+            chat_res = await asyncio.to_thread(
+                chat_sys.chat_reply,
+                None,
+                sender_openid,
+                group_id,
+                is_c2c,
+                messages,
+            )
+            reply_text = (chat_res.get("text") or "").strip() if isinstance(chat_res, dict) else ""
+            if not reply_text:
+                return
+
+            if is_c2c:
+                await self.send_c2c_text(
+                    user_openid=sender_openid,
+                    content=reply_text,
+                    msg_id=msg_id,
+                )
+                self.data_mgr.append_c2c_message(
+                    user_id=sender_openid, content=reply_text, role="assistant"
+                )
+            else:
+                await self.send_group_text(
+                    group_openid=group_id,
+                    content=reply_text,
+                    msg_id=msg_id,
+                )
+                self.data_mgr.append_group_message(
+                    group_id=group_id, user_id="BOT", content=reply_text, role="assistant"
+                )
+            self.save_bot_stats()
+        except Exception as e:
+            logging.error(f"[ChatDebounce] Chat 模式消息回复失败 (session={skey}): {e}")
+
+    async def _handle_chat_message(
+        self,
+        content: str,
+        sender_openid: str,
+        msg_id: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ):
+        """非指令消息在 chat 模式下过滤表情，并在 5s 内合并多条消息后一起转发给聊天模块"""
+        if not content or not self.data_mgr.is_system_active():
+            return
+
+        # 过滤 QQ 表情标签（如 <faceType=3,...>），纯表情不加入聊天记录也不触发回复
+        clean_content = strip_qq_faces(content)
+        if not clean_content:
+            logging.info(
+                f"[ChatMode] 忽略纯表情消息 | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+            )
+            return
+
+        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+        if not chat_sys:
+            return
+
+        if not chat_sys.is_chat_active(
+            sender_openid, group_id=group_id, is_c2c=is_c2c
+        ):
+            return
+
+        skey = chat_sys.get_session_key(sender_openid, group_id, is_c2c)
+        now_ts = time.time()
+        buf = self._chat_buffers.get(skey)
+        if buf:
+            old_task = buf.get("task")
+            if old_task and not old_task.done():
+                old_task.cancel()
+            gap = now_ts - float(buf.get("last_ts", now_ts))
+            buf["messages"].append({"sender_openid": sender_openid, "text": clean_content})
+            buf["sender_openid"] = sender_openid
+            buf["group_id"] = group_id
+            buf["msg_id"] = msg_id
+            buf["is_c2c"] = is_c2c
+            buf["last_ts"] = now_ts
+            logging.info(
+                f"[ChatDebounce] 距上条消息 {gap:.2f}s (<= {self.chat_debounce_seconds}s)，继续合并等待 | session={skey} | buffered={len(buf['messages'])}"
+            )
+        else:
+            buf = {
+                "messages": [{"sender_openid": sender_openid, "text": clean_content}],
+                "sender_openid": sender_openid,
+                "group_id": group_id,
+                "msg_id": msg_id,
+                "is_c2c": is_c2c,
+                "last_ts": now_ts,
+                "task": None,
+            }
+            self._chat_buffers[skey] = buf
+            logging.info(
+                f"[ChatDebounce] 收到首条聊天消息，启动 {self.chat_debounce_seconds}s 等待窗口 | session={skey}"
+            )
+
+        buf["task"] = asyncio.create_task(
+            self._flush_chat_buffer_after_delay(skey, self.chat_debounce_seconds)
+        )
 
     # =========================================================================
     # 6. 事件接收与回调处理 (群消息 & 私聊消息)
@@ -814,10 +968,11 @@ class MyClient(botpy.Client):
             f" 内容: {content}"
         )
 
-        # 自动记录接收到的群聊消息（传入 sender_openid 自动记录/更新用户信息）
-        if content:
+        # 自动记录接收到的群聊消息（过滤纯 QQ 表情，不将纯表情加入聊天记录）
+        cleaned_record = strip_qq_faces(content)
+        if cleaned_record:
             self.data_mgr.append_group_message(
-                group_id=group_id, user_id=sender_openid, content=content, role="user"
+                group_id=group_id, user_id=sender_openid, content=cleaned_record, role="user"
             )
 
         # 如果消息开头为 TARGET_BOT_PREFIX，移除 @ 后自动去除开头的多余空格
@@ -855,6 +1010,10 @@ class MyClient(botpy.Client):
                             )
                 except Exception as e:
                     logging.error(f"指令回复失败: {e}")
+        elif content:
+            await self._handle_chat_message(
+                content, sender_openid, msg_id, group_id=group_id, is_c2c=False
+            )
         self.save_bot_stats()
 
     async def _handle_c2c_msg(self, message: C2CMessage, event_name: str):
@@ -873,10 +1032,11 @@ class MyClient(botpy.Client):
             f"[{event_name}] 单聊消息 | 发送者: {sender_openid} | 内容: {content}"
         )
 
-        # 自动记录接收到的私聊消息
-        if content:
+        # 自动记录接收到的私聊消息（过滤纯 QQ 表情，不将纯表情加入聊天记录）
+        cleaned_record = strip_qq_faces(content)
+        if cleaned_record:
             self.data_mgr.append_c2c_message(
-                user_id=sender_openid, content=content, role="user"
+                user_id=sender_openid, content=cleaned_record, role="user"
             )
 
         # 校验并归一化指令前缀，支持 #、/、/# 开头
@@ -909,6 +1069,10 @@ class MyClient(botpy.Client):
                             )
                 except Exception as e:
                     logging.error(f"单聊指令回复失败: {e}")
+        elif content:
+            await self._handle_chat_message(
+                content, sender_openid, msg_id, group_id="", is_c2c=True
+            )
         self.save_bot_stats()
 
     async def on_c2c_message_create(self, message: C2CMessage):

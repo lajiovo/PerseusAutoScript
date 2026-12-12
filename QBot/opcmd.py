@@ -2,12 +2,16 @@ import os
 import re
 import json
 import time
+import logging
 import subprocess
 import urllib.parse
 import urllib.request
 import psutil
 from botpy.message import GroupMessage
 from config import BotDataManager, zConfig
+from chat import get_chat_config, save_chat_config, normalize_id
+
+_op_logger = logging.getLogger("QBot.opcmd")
 
 # ------------------- 配置读取 -------------------
 PRESET_LOG_PATHS = zConfig.get_config("bot.opcmd.preset_log_paths", default=[])
@@ -1071,7 +1075,232 @@ async def handle_op_command(
         DataMgrAdapter.set_system_active(data_mgr, True)
         return _format_msg_type_2("🚀 已恢复机器人功能")
 
-    # ------------------- 13. AI 额度与白名单管理 (#geai) -------------------
+    # ------------------- 13. AI 聊天权限与开关管理 (#op chat) -------------------
+    elif sub_cmd == "chat":
+        chat_args = args[1:]
+        chat_cfg = get_chat_config(data_mgr)
+
+        def _extract_target_user(arg_list, idx=0):
+            if len(arg_list) > idx and arg_list[idx].strip():
+                return normalize_id(arg_list[idx])
+            mentions = getattr(raw_message, "mentions", [])
+            if mentions:
+                raw_uid = getattr(mentions[0], "member_openid", None) or getattr(
+                    mentions[0], "id", None
+                )
+                return normalize_id(raw_uid)
+            return ""
+
+        def _resolve_target_group(arg_list, idx=0):
+            if len(arg_list) <= idx or arg_list[idx].lower() in ("here", "this", "当前"):
+                return normalize_id(group_id)
+            token = arg_list[idx].strip()
+            # 支持传入群编号（如 1、2、3），自动通过 group_tags 反查 OpenID
+            if token.isdigit():
+                for gid, tag_num in group_tags.items():
+                    if str(tag_num) == token:
+                        return normalize_id(gid)
+                if hasattr(client, "_get_group_openid_by_num"):
+                    resolved = client._get_group_openid_by_num(token)
+                    if resolved:
+                        return normalize_id(resolved)
+                return ""
+            return normalize_id(token)
+
+        if not chat_args or chat_args[0].lower() in ("status", "info", "状态"):
+            c2c_on = bool(chat_cfg.get("c2c_enabled", False))
+            grp_on = bool(chat_cfg.get("group_enabled", False))
+            all_u = bool(chat_cfg.get("allow_all_users", False))
+            all_g = bool(chat_cfg.get("allow_all_groups", False))
+            users = chat_cfg.get("allowed_users", [])
+            groups = chat_cfg.get("allowed_groups", [])
+
+            cur_gid = normalize_id(group_id)
+            cur_group_status = ""
+            if cur_gid:
+                in_white = all_g or (cur_gid in groups)
+                cur_group_status = f"\n• 当前群可用状态：{'✅ 可用' if (grp_on and in_white) else '❌ 未开放'}"
+
+            content = (
+                "💬 **【OP 聊天功能总控面板】**\n"
+                "-----------------------------------\n"
+                f"• 私聊开关：{'🟢 已开启' if c2c_on else '🔴 已关闭'}\n"
+                f"• 群聊开关：{'🟢 已开启' if grp_on else '🔴 已关闭'}\n"
+                f"• 私聊权限：{'🌐 所有人可聊' if all_u else f'👤 指定白名单 ({len(users)} 人，OP 默认可用)'}\n"
+                f"• 群聊权限：{'🌐 所有群可用' if all_g else f'👥 指定白名单 ({len(groups)} 个群)'}"
+                f"{cur_group_status}\n"
+                "-----------------------------------\n"
+                "💡 发送 `#op chat help` 查看完整管理指令"
+            )
+            kb = [
+                [
+                    ("🔴关私聊" if c2c_on else "🟢开私聊", "#op chat c2c off" if c2c_on else "#op chat c2c on"),
+                    ("🔴关群聊" if grp_on else "🟢开群聊", "#op chat group off" if grp_on else "#op chat group on"),
+                ],
+                [
+                    ("👤可聊名单", "#op chat user list"),
+                    ("👥可用群列表", "#op chat group list"),
+                    ("❓帮助", "#op chat help"),
+                ],
+            ]
+            if cur_gid:
+                if cur_gid in groups:
+                    kb.append([("➖移除本群", "#op chat group del here")])
+                else:
+                    kb.append([("➕授权本群", "#op chat group add here")])
+            return _format_msg_type_2(content, kb)
+
+        action = chat_args[0].lower()
+
+        if action in ("help", "?", "帮助"):
+            content = (
+                "💬 **【#op chat 管理指令帮助】**\n"
+                "• `#op chat` - 查看当前开关与授权概览\n"
+                "• `#op chat c2c on/off` - 开启/关闭私聊聊天\n"
+                "• `#op chat group on/off` - 开启/关闭群聊聊天\n"
+                "• `#op chat user add <OpenID/@某人>` - 添加可聊用户\n"
+                "• `#op chat user del <OpenID/@某人>` - 移除可聊用户\n"
+                "• `#op chat user list` - 查看可聊用户列表\n"
+                "• `#op chat user all on/off` - 开启/关闭所有人私聊\n"
+                "• `#op chat group add [群编号/OpenID/here]` - 添加可用群（不填默认本群）\n"
+                "• `#op chat group del [群编号/OpenID/here]` - 移除可用群（不填默认本群）\n"
+                "• `#op chat group list` - 查看可用群列表\n"
+                "• `#op chat group all on/off` - 开启/关闭所有群可用"
+            )
+            return _format_msg_type_2(content, [[("🔙返回总控", "#op chat")]])
+
+        if action in ("c2c", "private", "私聊"):
+            sub_act = chat_args[1].lower() if len(chat_args) > 1 else ""
+            if sub_act in ("on", "start", "1", "true", "开启"):
+                chat_cfg["c2c_enabled"] = True
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 开启私聊聊天")
+                return _format_msg_type_2("🟢 **已开启私聊聊天功能！**", [[("🔙返回总控", "#op chat")]])
+            if sub_act in ("off", "stop", "0", "false", "关闭"):
+                chat_cfg["c2c_enabled"] = False
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 关闭私聊聊天")
+                return _format_msg_type_2("🔴 **已关闭私聊聊天功能！**", [[("🔙返回总控", "#op chat")]])
+            return _format_msg_type_2("⚠️ 用法：`#op chat c2c on` 或 `#op chat c2c off`")
+
+        if action in ("user", "users", "用户"):
+            u_act = chat_args[1].lower() if len(chat_args) > 1 else "list"
+            if u_act in ("list", "ls", "列表"):
+                users = chat_cfg.get("allowed_users", [])
+                lines = ["👤 **【允许私聊的用户白名单】**"]
+                lines.append(f"• 全员开放状态：{'🟢 已开启' if chat_cfg.get('allow_all_users') else '🔴 仅白名单'}")
+                if users:
+                    for u in users:
+                        nick = data_mgr.get_nickname(u, is_group=False) if hasattr(data_mgr, "get_nickname") else ""
+                        nick_str = f" ({nick})" if nick else ""
+                        lines.append(f"- `{u}`{nick_str}")
+                else:
+                    lines.append("- *(暂无指定用户，OP 默认可用)*")
+                return _format_msg_type_2("\n".join(lines), [[("🔙返回总控", "#op chat")]])
+
+            if u_act == "all":
+                flag = chat_args[2].lower() if len(chat_args) > 2 else ""
+                if flag in ("on", "true", "1", "开启"):
+                    chat_cfg["allow_all_users"] = True
+                    save_chat_config(data_mgr, chat_cfg)
+                    return _format_msg_type_2("🌐 **已允许所有用户使用私聊聊天**（仍受私聊总开关控制）。", [[("🔙返回总控", "#op chat")]])
+                if flag in ("off", "false", "0", "关闭"):
+                    chat_cfg["allow_all_users"] = False
+                    save_chat_config(data_mgr, chat_cfg)
+                    return _format_msg_type_2("🔒 **已切换为仅白名单用户可私聊。**", [[("🔙返回总控", "#op chat")]])
+                return _format_msg_type_2("⚠️ 用法：`#op chat user all on` 或 `#op chat user all off`")
+
+            if u_act in ("add", "添加"):
+                target_u = _extract_target_user(chat_args, 2)
+                if not target_u:
+                    return _format_msg_type_2("⚠️ 请指定用户 OpenID 或 @某人，例：`#op chat user add <OpenID>`")
+                users = chat_cfg.setdefault("allowed_users", [])
+                if target_u not in users:
+                    users.append(target_u)
+                    save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 添加可聊用户: {target_u}")
+                return _format_msg_type_2(f"✅ 已授权用户 `{target_u}` 使用聊天功能。", [[("👤查看名单", "#op chat user list"), ("🔙返回总控", "#op chat")]])
+
+            if u_act in ("del", "rm", "remove", "删除", "移除"):
+                target_u = _extract_target_user(chat_args, 2)
+                if not target_u:
+                    return _format_msg_type_2("⚠️ 请指定要移除的用户 OpenID 或 @某人")
+                users = chat_cfg.setdefault("allowed_users", [])
+                if target_u in users:
+                    users.remove(target_u)
+                    save_chat_config(data_mgr, chat_cfg)
+                    _op_logger.info(f"[#op chat] OP={sender_openid_upper} 移除可聊用户: {target_u}")
+                    return _format_msg_type_2(f"🗑️ 已移除用户 `{target_u}` 的聊天权限。", [[("👤查看名单", "#op chat user list")]])
+                return _format_msg_type_2(f"ℹ️ 用户 `{target_u}` 不在可聊白名单中。")
+
+            return _format_msg_type_2("⚠️ 未知 user 子指令，可用：`add` / `del` / `list` / `all on|off`")
+
+        if action in ("group", "groups", "群", "群聊"):
+            g_act = chat_args[1].lower() if len(chat_args) > 1 else "list"
+            if g_act in ("on", "start", "1", "true", "开启"):
+                chat_cfg["group_enabled"] = True
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 开启群聊聊天")
+                return _format_msg_type_2("🟢 **已开启群聊聊天功能！**", [[("🔙返回总控", "#op chat")]])
+            if g_act in ("off", "stop", "0", "false", "关闭"):
+                chat_cfg["group_enabled"] = False
+                save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 关闭群聊聊天")
+                return _format_msg_type_2("🔴 **已关闭群聊聊天功能！**", [[("🔙返回总控", "#op chat")]])
+
+            if g_act in ("list", "ls", "列表"):
+                groups = chat_cfg.get("allowed_groups", [])
+                lines = ["👥 **【允许聊天的群白名单】**"]
+                lines.append(f"• 全群开放状态：{'🟢 已开启' if chat_cfg.get('allow_all_groups') else '🔴 仅白名单群'}")
+                if groups:
+                    for g in groups:
+                        tag_val = group_tags.get(g)
+                        tag_str = f" (群 {tag_val})" if tag_val is not None else ""
+                        lines.append(f"- `{g}`{tag_str}")
+                else:
+                    lines.append("- *(暂无指定群聊)*")
+                return _format_msg_type_2("\n".join(lines), [[("🔙返回总控", "#op chat")]])
+
+            if g_act == "all":
+                flag = chat_args[2].lower() if len(chat_args) > 2 else ""
+                if flag in ("on", "true", "1", "开启"):
+                    chat_cfg["allow_all_groups"] = True
+                    save_chat_config(data_mgr, chat_cfg)
+                    return _format_msg_type_2("🌐 **已允许所有群聊使用聊天功能**（仍受群聊总开关控制）。", [[("🔙返回总控", "#op chat")]])
+                if flag in ("off", "false", "0", "关闭"):
+                    chat_cfg["allow_all_groups"] = False
+                    save_chat_config(data_mgr, chat_cfg)
+                    return _format_msg_type_2("🔒 **已切换为仅白名单群聊可用。**", [[("🔙返回总控", "#op chat")]])
+                return _format_msg_type_2("⚠️ 用法：`#op chat group all on` 或 `#op chat group all off`")
+
+            if g_act in ("add", "添加"):
+                target_g = _resolve_target_group(chat_args, 2)
+                if not target_g:
+                    return _format_msg_type_2("⚠️ 未能解析目标群 ID（可在群内发送 `#op chat group add`，或传入群编号/OpenID）")
+                groups = chat_cfg.setdefault("allowed_groups", [])
+                if target_g not in groups:
+                    groups.append(target_g)
+                    save_chat_config(data_mgr, chat_cfg)
+                _op_logger.info(f"[#op chat] OP={sender_openid_upper} 添加可用群: {target_g}")
+                return _format_msg_type_2(f"✅ 已授权群 `{target_g}` 使用聊天功能。", [[("👥查看群列表", "#op chat group list"), ("🔙返回总控", "#op chat")]])
+
+            if g_act in ("del", "rm", "remove", "删除", "移除"):
+                target_g = _resolve_target_group(chat_args, 2)
+                if not target_g:
+                    return _format_msg_type_2("⚠️ 未能解析目标群 ID")
+                groups = chat_cfg.setdefault("allowed_groups", [])
+                if target_g in groups:
+                    groups.remove(target_g)
+                    save_chat_config(data_mgr, chat_cfg)
+                    _op_logger.info(f"[#op chat] OP={sender_openid_upper} 移除可用群: {target_g}")
+                    return _format_msg_type_2(f"🗑️ 已移除群 `{target_g}` 的聊天权限。", [[("👥查看群列表", "#op chat group list")]])
+                return _format_msg_type_2(f"ℹ️ 群 `{target_g}` 不在可用群白名单中。")
+
+            return _format_msg_type_2("⚠️ 未知 group 子指令，可用：`on` / `off` / `add` / `del` / `list` / `all on|off`")
+
+        return _format_msg_type_2("⚠️ 未知的 `#op chat` 子指令，请发送 `#op chat help` 查看帮助")
+
+    # ------------------- 13.5 AI 额度与白名单管理 (#geai) -------------------
     elif sub_cmd == "geai":
         geai_args = args[1:]
         if not geai_args:
@@ -1216,7 +1445,8 @@ def _render_help_page(page: int = 1) -> dict:
             "-----------------------------------\n"
             "• `#op group <n>/list/get` - 群绑定标记管理\n"
             "• `#op push set <n>/start/stop/get` - 推送目标与控制\n"
-            "• `#op notify set <数字>` - 设置通知接收群"
+            "• `#op notify set <数字>` - 设置通知接收群\n"
+            "• `#op chat` - 私聊/群聊聊天开关与白名单管理"
         )
         # 第二页规则：keyboard 无第三排
         kb = [row1, row2]

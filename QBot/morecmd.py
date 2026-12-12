@@ -3,20 +3,30 @@ import json
 import os
 
 from config import zGemini
+from chat import ChatSystem
 from plugin import get_qbot_plugins
 
 class MoreCommandSystem:
     """
     实现对刚才新解析的资源及任务状态内容的数据读取和指令处理（例如通过命令或API查询资源监控与任务状态）。
     """
-    def __init__(self, data_mgr=None):
+    def __init__(self, data_mgr=None, chat_sys=None):
         self.data_mgr = data_mgr
         # 默认本地 OnePush 服务端口为 25566，可通过配置调整
         self.api_base_url = "http://127.0.0.1:25566"
+        # 聊天系统实例（支持外部共享实例，便于 main.py 非指令消息共用状态）
+        self.chat_sys = chat_sys if chat_sys is not None else ChatSystem(self.data_mgr)
         # 加载 QBot 插件列表（包含字典昵称和处理实例）
         self.qbot_plugins = get_qbot_plugins(self.data_mgr)
 
-    def handle_command(self, cmd: str, parts: list, sender_openid: str):
+    def handle_command(
+        self,
+        cmd: str,
+        parts: list,
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ):
         """
         前置指令分发。如果匹配到相关指令（如 ap、ziyuan、task、tasks、监控、状态、ask 等），
         则处理并返回结果（支持字符串或返回带 msg_type 的 dict）。
@@ -66,6 +76,12 @@ class MoreCommandSystem:
         if lower_cmd == "ask":
             query = " ".join(parts[1:]) if len(parts) > 1 else ""
             return self._handle_ask(query, sender_openid)
+
+        # AI 聊天与养鱼指令：chat / 聊天（调用 QBot/chat.py）
+        if lower_cmd in ("chat", "聊天"):
+            return self.chat_sys.handle_command(
+                parts, sender_openid, group_id=group_id, is_c2c=is_c2c
+            )
             
         # 未匹配到相关指令
         return None

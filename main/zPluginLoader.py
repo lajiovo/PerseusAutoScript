@@ -5,15 +5,66 @@ from zPerseusLogger import logger
 from zBPLoader import is_bp_enabled
 from zPath import PROJECT_ROOT
 
+# 已启用插件的静态资源目录注册表: [(plugin_name, assets_dir_path), ...]
+_PLUGIN_ASSET_DIRS: list[tuple[str, Path]] = []
+
+
+def get_plugin_asset_dirs() -> list[tuple[str, Path]]:
+    """返回已注册的插件 assets 目录列表"""
+    return list(_PLUGIN_ASSET_DIRS)
+
+
+def find_plugin_asset(filename: str) -> tuple[str, str] | None:
+    """
+    在已启用插件的 assets 目录中查找静态资源文件。
+    支持两种匹配方式：
+    1. 直接匹配：plugin/<name>/assets/<filename>（如 /main/miao.html）
+    2. 插件前缀匹配：plugin/<name>/assets/<subpath>（如 /main/miao/app.js）
+    返回 (assets_dir_str, relative_posix_path) 或 None。
+    """
+    if not filename:
+        return None
+
+    clean_name = filename.replace("\\", "/").lstrip("/")
+    if not clean_name:
+        return None
+
+    for plugin_name, assets_dir in _PLUGIN_ASSET_DIRS:
+        try:
+            base_resolved = assets_dir.resolve()
+        except Exception:
+            continue
+
+        # 候选路径：直接相对路径；若以 "<plugin_name>/" 开头也支持去掉前缀匹配
+        candidates = [clean_name]
+        prefix = f"{plugin_name}/"
+        if clean_name.startswith(prefix):
+            sub = clean_name[len(prefix):]
+            if sub:
+                candidates.append(sub)
+
+        for rel in candidates:
+            try:
+                target = (base_resolved / rel).resolve()
+                if target.is_relative_to(base_resolved) and target.is_file():
+                    return str(base_resolved), target.relative_to(base_resolved).as_posix()
+            except Exception:
+                continue
+
+    return None
+
+
 def load_plugins(app):
     """
     遍历 plugin 目录下所有插件文件夹，
     寻找 plugin/<plugin_name>/mainpart/main.py，
     导入其中符合规范的 Blueprint 路由变量（例如 plugin_bp、bp 或以 _bp 结尾的变量），
     同时读取插件中定义的 PLUGIN_NAME（自定义昵称）等元数据，
+    注册插件自带的 plugin/<plugin_name>/assets 静态资源目录，
     配合 zBPLoader 的开关控制（开关名为 plugin_<plugin_name> 或插件名本身），
     统一注册到 Flask app 中。
     """
+    _PLUGIN_ASSET_DIRS.clear()
     plugin_root = PROJECT_ROOT / "plugin"
     if not plugin_root.exists() or not plugin_root.is_dir():
         logger.info("plugin 目录不存在，跳过插件加载。")
@@ -39,6 +90,12 @@ def load_plugins(app):
         if not is_bp_enabled(switch_key):
             logger.info(f"插件 [{plugin_name}] 对应的 Blueprint 开关 [{switch_key}] 未开启，跳过加载。")
             continue
+
+        # 注册插件自带的 assets 静态资源目录（若存在）
+        assets_dir = item / "assets"
+        if assets_dir.exists() and assets_dir.is_dir():
+            _PLUGIN_ASSET_DIRS.append((plugin_name, assets_dir))
+            logger.info(f"已注册插件 [{plugin_name}] 的静态资源目录: {assets_dir}")
 
         try:
             # 动态加载 plugin.<plugin_name>.mainpart.main 模块

@@ -1,0 +1,961 @@
+import json
+import logging
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from typing import Any
+
+from config import zGemini
+
+_logger = logging.getLogger("QBot.chat")
+
+# 默认上下文最大保留条数（user + assistant 合计）
+MAX_CHAT_HISTORY = 200
+# 自动/手动压缩后保留的最近消息条数
+KEEP_RECENT_AFTER_COMPRESS = 20
+# 触发额度上限后的冷却时间（秒）
+QUOTA_COOLDOWN_SECONDS = 60
+# 长期记忆最大保留条数
+MAX_LONG_TERM_MEMORIES = 50
+
+# 匹配 QQ 表情标签，例如 <faceType=3,faceId="532",ext="..."> 和 <faceType=6,faceId="0",ext="...">
+QQ_FACE_PATTERN = re.compile(r"<faceType=\d+[^>]*>", re.IGNORECASE)
+
+
+def strip_qq_faces(text: str) -> str:
+    """移除消息中的 QQ 表情标签（<faceType=...>），返回净化后的纯文本"""
+    if not text:
+        return ""
+    cleaned = QQ_FACE_PATTERN.sub("", text)
+    # 合并多余空格并去除首尾空白
+    cleaned = re.sub(r"[ \t]+", " ", cleaned).strip()
+    return cleaned
+
+
+def normalize_id(raw_id: Any) -> str:
+    """规范化用户/群 OpenID，去除 <@...> 包装并统一大写"""
+    if raw_id is None:
+        return ""
+    s = str(raw_id).strip()
+    if s.startswith("<@") and s.endswith(">"):
+        s = s[2:-1].strip()
+    return s.upper()
+
+
+def get_chat_config(data_mgr) -> dict[str, Any]:
+    """从 opsetting 读取全局聊天开关与白名单配置"""
+    default_cfg = {
+        "c2c_enabled": False,
+        "group_enabled": False,
+        "allowed_users": [],
+        "allowed_groups": [],
+        "allow_all_users": False,
+        "allow_all_groups": False,
+    }
+    if not data_mgr or not hasattr(data_mgr, "get_opsetting"):
+        return default_cfg
+    try:
+        opsetting = data_mgr.get_opsetting() or {}
+    except Exception:
+        opsetting = {}
+    saved = opsetting.get("chat_config")
+    if isinstance(saved, dict):
+        merged = dict(default_cfg)
+        merged.update(saved)
+        merged["allowed_users"] = [
+            normalize_id(u) for u in (merged.get("allowed_users") or []) if normalize_id(u)
+        ]
+        merged["allowed_groups"] = [
+            normalize_id(g) for g in (merged.get("allowed_groups") or []) if normalize_id(g)
+        ]
+        return merged
+    return default_cfg
+
+
+def save_chat_config(data_mgr, chat_cfg: dict[str, Any]) -> None:
+    """将聊天权限配置持久化到 opsetting"""
+    if not data_mgr or not hasattr(data_mgr, "get_opsetting"):
+        return
+    opsetting = data_mgr.get_opsetting() or {}
+    opsetting["chat_config"] = chat_cfg
+    data_mgr.set_opsetting(opsetting)
+
+
+def _make_button(label: str, data: str, style: int = 1) -> dict:
+    return {
+        "render_data": {"label": label, "style": style, "type": 0},
+        "action": {
+            "type": 2,
+            "permission": {"type": 2},
+            "data": data,
+            "enter": True,
+        },
+    }
+
+
+def _build_keyboard(button_rows: list) -> dict:
+    rows = []
+    for row in button_rows:
+        buttons = []
+        for b in row:
+            if isinstance(b, dict):
+                buttons.append(b)
+            elif isinstance(b, tuple) and len(b) >= 2:
+                label, act = b[0], b[1]
+                style = b[2] if len(b) > 2 else 1
+                buttons.append(_make_button(label, act, style))
+        rows.append({"buttons": buttons})
+    return {"content": {"rows": rows}}
+
+
+def _format_md(content: str, keyboard_rows: list | None = None) -> dict:
+    res: dict[str, Any] = {"msg_type": 2, "content": content}
+    if keyboard_rows:
+        res["keyboard"] = _build_keyboard(keyboard_rows)
+    return res
+
+
+class ChatSystem:
+    """QBot 聊天系统：每个群聊与私聊拥有独立的鱼（独立人设、200条上下文、手动/自动压缩与长期记忆、Token统计）"""
+
+    def __init__(self, data_mgr=None):
+        self.data_mgr = data_mgr
+        self._lock = threading.Lock()
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self.chat_dir = self._resolve_chat_dir()
+        os.makedirs(self.chat_dir, exist_ok=True)
+        _logger.info(f"[ChatSystem] 初始化完成 | 存储目录: {self.chat_dir} | 默认上下文上限: {MAX_CHAT_HISTORY}")
+
+    def _resolve_chat_dir(self) -> str:
+        if self.data_mgr and getattr(self.data_mgr, "data_dir", None):
+            return os.path.join(self.data_mgr.data_dir, "chat")
+        return os.path.join(os.path.dirname(__file__), "botdata", "chat")
+
+    def get_session_key(self, sender_openid: str, group_id: str, is_c2c: bool) -> str:
+        """每个私聊用户与每个群聊各自独立一条鱼"""
+        if is_c2c or not group_id:
+            return f"c2c_{normalize_id(sender_openid)}"
+        return f"group_{normalize_id(group_id)}"
+
+    def _session_path(self, session_key: str) -> str:
+        safe_key = "".join(c for c in session_key if c.isalnum() or c in ("_", "-"))
+        return os.path.join(self.chat_dir, f"{safe_key}.json")
+
+    def _default_session(self) -> dict[str, Any]:
+        default_preset = zGemini.PRESET_PERSONAS["default"]
+        return {
+            "active": False,
+            "auto_compress": True,
+            "max_history": MAX_CHAT_HISTORY,
+            "persona": {
+                "preset": "default",
+                "name": default_preset["name"],
+                "custom_persona": "",
+                "user_call": "",
+                "memories": [],
+            },
+            "user_names": {},
+            "history_summary": "",
+            "history": [],
+            "last_usage": None,
+            "total_usage": {
+                "prompt_tokens": 0,
+                "candidates_tokens": 0,
+                "thoughts_tokens": 0,
+                "cached_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+            },
+            "quota_cooldown_until": 0,
+        }
+
+    def _load_session(self, session_key: str) -> dict[str, Any]:
+        with self._lock:
+            if session_key in self._sessions:
+                return self._sessions[session_key]
+
+            path = self._session_path(session_key)
+            session = self._default_session()
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        session.update(loaded)
+                        base_persona = self._default_session()["persona"]
+                        if isinstance(loaded.get("persona"), dict):
+                            for k in base_persona:
+                                if k in loaded["persona"]:
+                                    base_persona[k] = loaded["persona"][k]
+                        session["persona"] = base_persona
+
+                        base_total = self._default_session()["total_usage"]
+                        if isinstance(loaded.get("total_usage"), dict):
+                            base_total.update(loaded["total_usage"])
+                        session["total_usage"] = base_total
+
+                        if not isinstance(session.get("user_names"), dict):
+                            session["user_names"] = {}
+                        if not isinstance(session.get("history"), list):
+                            session["history"] = []
+                except Exception as e:
+                    _logger.error(f"[ChatSystem] 加载会话文件失败 ({session_key}): {e}")
+
+            self._sessions[session_key] = session
+            return session
+
+    def _save_session(self, session_key: str, session: dict[str, Any]) -> None:
+        with self._lock:
+            self._sessions[session_key] = session
+            path = self._session_path(session_key)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(session, f, ensure_ascii=False, indent=2)
+            except Exception as e:
+                _logger.error(f"[ChatSystem] 保存会话文件失败 ({session_key}): {e}")
+
+    def _record_usage(self, session: dict[str, Any], usage: dict[str, int] | None) -> None:
+        if not usage:
+            return
+        session["last_usage"] = usage
+        total_u = session.setdefault(
+            "total_usage",
+            {
+                "prompt_tokens": 0,
+                "candidates_tokens": 0,
+                "thoughts_tokens": 0,
+                "cached_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+            },
+        )
+        total_u["prompt_tokens"] += int(usage.get("prompt_tokens", 0) or 0)
+        total_u["candidates_tokens"] += int(usage.get("candidates_tokens", 0) or 0)
+        total_u["thoughts_tokens"] += int(usage.get("thoughts_tokens", 0) or 0)
+        total_u["cached_tokens"] += int(usage.get("cached_tokens", 0) or 0)
+        total_u["total_tokens"] += int(usage.get("total_tokens", 0) or 0)
+        total_u["calls"] += 1
+
+    def _is_op(self, sender_openid: str) -> bool:
+        if not self.data_mgr:
+            return False
+        uid = normalize_id(sender_openid)
+        try:
+            opsetting = self.data_mgr.get_opsetting() or {}
+            op_list = [normalize_id(x) for x in opsetting.get("op_list", [])]
+            return uid in op_list
+        except Exception:
+            return False
+
+    def get_user_display_name(self, session: dict[str, Any], sender_openid: str) -> str:
+        """获取用户自定义名字（优先当前会话自定义名，其次全局 userinfo nickname）"""
+        uid = normalize_id(sender_openid)
+        user_names = session.get("user_names") or {}
+        if uid in user_names and str(user_names[uid]).strip():
+            return str(user_names[uid]).strip()
+        if self.data_mgr and hasattr(self.data_mgr, "get_nickname"):
+            nick = self.data_mgr.get_nickname(uid, is_group=False)
+            if nick and str(nick).strip():
+                return str(nick).strip()
+        return ""
+
+    def set_user_display_name(
+        self, session_key: str, session: dict[str, Any], sender_openid: str, new_name: str
+    ) -> str:
+        """设置用户自定义名字（同步写入当前会话与全局 userinfo）"""
+        uid = normalize_id(sender_openid)
+        clean_name = new_name.strip()[:24]
+        session.setdefault("user_names", {})[uid] = clean_name
+        self._save_session(session_key, session)
+        if self.data_mgr and hasattr(self.data_mgr, "set_user_info"):
+            try:
+                self.data_mgr.set_user_info(uid, {"nickname": clean_name})
+            except Exception as e:
+                _logger.warning(f"[ChatSystem] 同步用户自定义名字到 userinfo 失败 ({uid}): {e}")
+        _logger.info(f"[ChatSystem] 用户自定义名字 | session={session_key} | user={uid} | name={clean_name}")
+        return clean_name
+
+    def can_use_chat(
+        self, sender_openid: str, group_id: str = "", is_c2c: bool = False
+    ) -> tuple[bool, str]:
+        """校验当前用户/群聊是否被 OP 允许使用聊天功能"""
+        cfg = get_chat_config(self.data_mgr)
+        uid = normalize_id(sender_openid)
+        gid = normalize_id(group_id)
+        is_op = self._is_op(uid)
+
+        if is_c2c or not gid:
+            if not cfg.get("c2c_enabled", False):
+                return (
+                    False,
+                    "🔒 私聊聊天功能暂未开启，请联系管理员通过 `#op chat c2c on` 开启。",
+                )
+            if not (
+                is_op
+                or cfg.get("allow_all_users", False)
+                or uid in cfg.get("allowed_users", [])
+            ):
+                return (
+                    False,
+                    "🔒 你暂未获得私聊聊天权限，请联系管理员将你加入可聊名单。",
+                )
+            return True, ""
+
+        if not cfg.get("group_enabled", False):
+            return (
+                False,
+                "🔒 群聊聊天功能暂未开启，请联系管理员通过 `#op chat group on` 开启。",
+            )
+        if not (
+            cfg.get("allow_all_groups", False)
+            or gid in cfg.get("allowed_groups", [])
+        ):
+            return (
+                False,
+                "🔒 当前群暂未开放聊天功能，请联系管理员授权本群。",
+            )
+        return True, ""
+
+    def is_chat_active(
+        self, sender_openid: str, group_id: str = "", is_c2c: bool = False
+    ) -> bool:
+        """判断当前会话是否已开启 chat 模式且满足 OP 权限配置"""
+        allowed, _ = self.can_use_chat(sender_openid, group_id=group_id, is_c2c=is_c2c)
+        if not allowed:
+            return False
+        skey = self.get_session_key(sender_openid, group_id, is_c2c)
+        session = self._load_session(skey)
+        return bool(session.get("active", False))
+
+    # =========================================================================
+    # 上下文压缩与长期记忆提取（支持手动与自动触发）
+    # =========================================================================
+    def compress_session(
+        self,
+        session_key: str,
+        session: dict[str, Any],
+        keep_recent: int = KEEP_RECENT_AFTER_COMPRESS,
+        trigger: str = "manual",
+    ) -> dict[str, Any]:
+        """调用 API 压缩较早的上下文历史并提取长期记忆"""
+        history = list(session.get("history", []))
+        if len(history) <= keep_recent and trigger == "auto":
+            return {"ok": False, "skipped": True, "reason": "history_too_short"}
+
+        if not history:
+            return {
+                "ok": False,
+                "text": "当前没有可压缩的对话记录。",
+                "compressed_count": 0,
+                "new_memories": [],
+                "usage": None,
+            }
+
+        # 手动压缩时如果记录条数较少，压缩除最近 4 条以外的全部内容（若不足 4 条则全量压缩）
+        if trigger == "manual":
+            effective_keep = min(keep_recent, max(0, len(history) - 2)) if len(history) > 4 else 0
+        else:
+            effective_keep = keep_recent
+
+        to_compress = history[: len(history) - effective_keep] if effective_keep > 0 else history
+        remaining = history[len(history) - effective_keep :] if effective_keep > 0 else []
+
+        if not to_compress:
+            return {
+                "ok": False,
+                "text": "当前上下文记录过少，暂不需要压缩。",
+                "compressed_count": 0,
+                "new_memories": [],
+                "usage": None,
+            }
+
+        persona = session["persona"]
+        existing_memories = list(persona.get("memories", []))
+        prev_summary = session.get("history_summary", "")
+
+        _logger.info(
+            f"[ChatSystem] 触发上下文压缩 ({trigger}) | session={session_key} | compress={len(to_compress)} | keep={len(remaining)}"
+        )
+
+        res = zGemini.compress_memory_gemini(
+            history_messages=to_compress,
+            existing_memories=existing_memories,
+            previous_summary=prev_summary,
+        )
+
+        if not res.get("ok"):
+            if res.get("error_type") == "quota_exceeded":
+                session["quota_cooldown_until"] = time.time() + QUOTA_COOLDOWN_SECONDS
+                self._save_session(session_key, session)
+            _logger.warning(
+                f"[ChatSystem] 上下文压缩失败 ({trigger}) | session={session_key} | err={res.get('error_type')}"
+            )
+            return {
+                "ok": False,
+                "text": res.get("text", "上下文压缩失败，请稍后再试~"),
+                "compressed_count": 0,
+                "new_memories": [],
+                "usage": None,
+                "error_type": res.get("error_type"),
+            }
+
+        new_summary = res.get("summary", prev_summary)
+        extracted_memories = res.get("new_memories") or []
+        usage = res.get("usage")
+
+        # 去重合并长期记忆
+        added_memories = []
+        existing_set = set(existing_memories)
+        for mem in extracted_memories:
+            if mem and mem not in existing_set:
+                existing_memories.append(mem)
+                existing_set.add(mem)
+                added_memories.append(mem)
+
+        if len(existing_memories) > MAX_LONG_TERM_MEMORIES:
+            existing_memories = existing_memories[-MAX_LONG_TERM_MEMORIES:]
+
+        persona["memories"] = existing_memories
+        session["history_summary"] = new_summary
+        session["history"] = remaining
+        self._record_usage(session, usage)
+        self._save_session(session_key, session)
+
+        _logger.info(
+            f"[ChatSystem] 上下文压缩完成 ({trigger}) | session={session_key} | compressed={len(to_compress)} | remain={len(remaining)} | added_memories={len(added_memories)} | usage={zGemini.format_usage_text(usage)}"
+        )
+
+        return {
+            "ok": True,
+            "summary": new_summary,
+            "compressed_count": len(to_compress),
+            "remaining_count": len(remaining),
+            "new_memories": added_memories,
+            "usage": usage,
+        }
+
+    # =========================================================================
+    # 对话回复核心逻辑（支持单条或 5s 合并后的多条消息）
+    # =========================================================================
+    def chat_reply(
+        self,
+        user_text: str | None = None,
+        sender_openid: str = "",
+        group_id: str = "",
+        is_c2c: bool = False,
+        batched_messages: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """将非指令文本（或 5s 合并消息批次）交由底层模型回复，过滤纯表情，维护 200 条上下文与自动压缩"""
+        allowed, reason = self.can_use_chat(
+            sender_openid, group_id=group_id, is_c2c=is_c2c
+        )
+        if not allowed:
+            _logger.info(
+                f"[ChatSystem] 拒绝未授权对话 | is_c2c={is_c2c} | user={normalize_id(sender_openid)} | group={normalize_id(group_id)}"
+            )
+            return {"ok": False, "text": reason, "usage": None}
+
+        skey = self.get_session_key(sender_openid, group_id, is_c2c)
+        session = self._load_session(skey)
+
+        now_ts = time.time()
+        cooldown_until = float(session.get("quota_cooldown_until", 0) or 0)
+        if now_ts < cooldown_until:
+            remain = int(cooldown_until - now_ts) + 1
+            _logger.info(f"[ChatSystem] 会话处于额度冷却中 | session={skey} | remain={remain}s")
+            return {
+                "ok": False,
+                "text": f"刚刚聊太累啦，还在回气中（约 {remain} 秒后再找我说话吧~）",
+                "usage": None,
+            }
+
+        # 整理本次待发送的用户输入（自动过滤 QQ 表情标签）
+        raw_items: list[dict[str, str]] = []
+        if batched_messages:
+            for item in batched_messages:
+                cleaned = strip_qq_faces(item.get("text", ""))
+                if cleaned:
+                    raw_items.append(
+                        {
+                            "sender_openid": item.get("sender_openid") or sender_openid,
+                            "text": cleaned,
+                        }
+                    )
+        elif user_text:
+            cleaned = strip_qq_faces(user_text)
+            if cleaned:
+                raw_items.append({"sender_openid": sender_openid, "text": cleaned})
+
+        if not raw_items:
+            _logger.info(f"[ChatSystem] 过滤纯表情/空消息，跳过回复 | session={skey}")
+            return {"ok": False, "text": "", "usage": None, "skipped": True}
+
+        # 格式化本轮用户输入
+        if not is_c2c and group_id:
+            formatted_lines = []
+            for item in raw_items:
+                uid = normalize_id(item["sender_openid"])
+                display_name = self.get_user_display_name(session, uid)
+                speaker = display_name if display_name else f"群友{uid[-4:]}"
+                formatted_lines.append(f"[{speaker}]: {item['text']}")
+            user_content = "\n".join(formatted_lines)
+            c2c_user_name = ""
+        else:
+            user_content = "\n".join([item["text"] for item in raw_items])
+            c2c_user_name = self.get_user_display_name(session, sender_openid)
+
+        max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
+        history = list(session.get("history", []))
+
+        # 检查是否需要自动压缩上下文（达到 200 条上限时自动触发）
+        if session.get("auto_compress", True) and len(history) >= max_hist:
+            comp_res = self.compress_session(
+                skey, session, keep_recent=KEEP_RECENT_AFTER_COMPRESS, trigger="auto"
+            )
+            if comp_res.get("ok"):
+                history = list(session.get("history", []))
+            else:
+                # 压缩失败时降级裁剪，避免上下文无限增长
+                history = history[-max_hist:]
+
+        messages_for_api = [
+            {"role": m.get("role", "user"), "content": m.get("content", "")}
+            for m in history[-max_hist:]
+        ]
+        messages_for_api.append({"role": "user", "content": user_content})
+
+        persona_cfg = session.get("persona", {})
+        system_instruction = zGemini.build_system_instruction(
+            persona_cfg=persona_cfg,
+            user_name=c2c_user_name,
+            history_summary=session.get("history_summary", ""),
+        )
+
+        _logger.info(
+            f"[ChatSystem] 发起对话 | session={skey} | batch_size={len(raw_items)} | history_len={len(history)} | input_len={len(user_content)}"
+        )
+
+        result = zGemini.chat_gemini(
+            messages=messages_for_api,
+            system_instruction=system_instruction,
+        )
+
+        if result.get("ok"):
+            reply_text = result.get("text", "")
+            usage = result.get("usage")
+            now_iso = datetime.now().isoformat()
+
+            history.append(
+                {
+                    "role": "user",
+                    "content": user_content,
+                    "sender": normalize_id(sender_openid),
+                    "timestamp": now_iso,
+                }
+            )
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": reply_text,
+                    "sender": "BOT",
+                    "timestamp": now_iso,
+                }
+            )
+
+            # 写入历史并记录 Token
+            session["history"] = history
+            self._record_usage(session, usage)
+
+            # 若本轮写入后超过上限且未开启自动压缩，做硬裁剪保护
+            if len(session["history"]) > max_hist and not session.get("auto_compress", True):
+                session["history"] = session["history"][-max_hist:]
+
+            self._save_session(skey, session)
+            _logger.info(
+                f"[ChatSystem] 对话完成 | session={skey} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
+            )
+            return {"ok": True, "text": reply_text, "usage": usage}
+
+        if result.get("error_type") == "quota_exceeded":
+            session["quota_cooldown_until"] = time.time() + QUOTA_COOLDOWN_SECONDS
+            self._save_session(skey, session)
+            _logger.warning(
+                f"[ChatSystem] 触发 API 额度上限，进入 {QUOTA_COOLDOWN_SECONDS}s 冷却 | session={skey}"
+            )
+
+        return {
+            "ok": False,
+            "text": result.get("text", "刚刚走神了一下，稍后再试试吧~"),
+            "usage": None,
+            "error_type": result.get("error_type"),
+        }
+
+    # =========================================================================
+    # #chat 指令分发处理
+    # =========================================================================
+    def handle_command(
+        self,
+        parts: list[str],
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ) -> dict | str:
+        """处理 #chat 开头的所有子指令"""
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        skey = self.get_session_key(sender_openid, group_id, is_c2c)
+        session = self._load_session(skey)
+        _logger.info(
+            f"[ChatSystem] 收到 #chat 指令 | session={skey} | user={normalize_id(sender_openid)} | sub={sub}"
+        )
+
+        # 1. #chat start
+        if sub in ("start", "on", "开启"):
+            allowed, reason = self.can_use_chat(
+                sender_openid, group_id=group_id, is_c2c=is_c2c
+            )
+            if not allowed:
+                return _format_md(reason)
+
+            session["active"] = True
+            self._save_session(skey, session)
+
+            persona = session["persona"]
+            role_name = persona.get("name", "小肥鱼")
+            scope_text = "私聊" if (is_c2c or not group_id) else "当前群聊"
+            content = (
+                f"🐟 **已开启{scope_text}聊天模式！**\n"
+                f"• 当前独立角色：**{role_name}**（上下文上限 `{session.get('max_history', MAX_CHAT_HISTORY)}` 条）\n"
+                "• 直接发送非指令消息即可聊天（5 秒内连续发言会自动合并发送，纯表情不计入记录）\n"
+                "• 发送 `#chat myname <你的名字>` 可自定义你自己的名字\n"
+                "• 发送 `#chat stop` 可随时退出聊天模式"
+            )
+            kb = [
+                [("🎭切换人设", "#chat persona list"), ("🧠记忆管理", "#chat memory list")],
+                [("🗜️压缩记忆", "#chat compress"), ("🛑停止聊天", "#chat stop")],
+            ]
+            return _format_md(content, kb)
+
+        # 2. #chat stop
+        if sub in ("stop", "off", "停止", "关闭"):
+            session["active"] = False
+            self._save_session(skey, session)
+            content = "🛑 **已停止当前聊天模式。**\n普通消息将不再自动回复，随时可发送 `#chat start` 重新开启。"
+            kb = [[("🚀重新开启", "#chat start"), ("📊聊天状态", "#chat status")]]
+            return _format_md(content, kb)
+
+        # 3. #chat status / #chat
+        if sub in ("status", "info", "状态"):
+            return self._render_status(session, sender_openid, group_id, is_c2c)
+
+        # 4. #chat myname / #chat name / #chat 名字 / #chat 昵称（用户自定义自己的名字）
+        if sub in ("myname", "name", "名字", "昵称"):
+            new_name = " ".join(parts[2:]).strip()
+            if not new_name:
+                cur_name = self.get_user_display_name(session, sender_openid) or "未设置"
+                return _format_md(
+                    f"🏷️ **你的当前自定义名字**：`{cur_name}`\n"
+                    "发送 `#chat myname <你的名字>` 即可修改，例如：`#chat myname 指挥官`"
+                )
+            saved_name = self.set_user_display_name(skey, session, sender_openid, new_name)
+            return _format_md(f"✅ 已将你的名字设置为：**{saved_name}**")
+
+        # 5. #chat compress / #chat 压缩（手动调用 API 压缩上下文并提取长期记忆）
+        if sub in ("compress", "压缩", "总结"):
+            allowed, reason = self.can_use_chat(
+                sender_openid, group_id=group_id, is_c2c=is_c2c
+            )
+            if not allowed:
+                return _format_md(reason)
+
+            comp_res = self.compress_session(
+                skey, session, keep_recent=KEEP_RECENT_AFTER_COMPRESS, trigger="manual"
+            )
+            if not comp_res.get("ok"):
+                return _format_md(f"⚠️ {comp_res.get('text', '压缩失败')}")
+
+            new_mems = comp_res.get("new_memories") or []
+            mem_block = (
+                "\n".join([f"  - {m}" for m in new_mems])
+                if new_mems
+                else "  *(本次未提取到新的长期记忆)*"
+            )
+            content = (
+                "🗜️ **【上下文压缩完成】**\n"
+                f"• 已压缩记录：`{comp_res.get('compressed_count', 0)}` 条 | 保留近期记录：`{comp_res.get('remaining_count', 0)}` 条\n"
+                f"• 本次 Token 消耗：`{zGemini.format_usage_text(comp_res.get('usage'))}`\n"
+                f"• 新提取的长期记忆（{len(new_mems)} 条）：\n{mem_block}\n"
+                f"• 最新摘要：\n> {comp_res.get('summary', '')}"
+            )
+            return _format_md(content, [[("🧠记忆列表", "#chat memory list"), ("📊聊天状态", "#chat status")]])
+
+        # 6. #chat auto_compress on/off（开关自动压缩）
+        if sub in ("auto_compress", "autocompress", "自动压缩"):
+            flag = parts[2].lower() if len(parts) > 2 else ""
+            if flag in ("on", "true", "1", "开启"):
+                session["auto_compress"] = True
+                self._save_session(skey, session)
+                return _format_md("🟢 **已开启自动压缩**：上下文达到上限时将自动压缩并提取长期记忆。")
+            if flag in ("off", "false", "0", "关闭"):
+                session["auto_compress"] = False
+                self._save_session(skey, session)
+                return _format_md("🔴 **已关闭自动压缩**：上下文达到上限时将直接滑动裁剪旧记录。")
+            cur = "🟢 开启" if session.get("auto_compress", True) else "🔴 关闭"
+            return _format_md(f"🗜️ 当前自动压缩状态：{cur}\n用法：`#chat auto_compress on` 或 `#chat auto_compress off`")
+
+        # 7. #chat clear / #chat reset
+        if sub in ("clear", "reset", "清空", "重置"):
+            session["history"] = []
+            session["history_summary"] = ""
+            if len(parts) > 2 and parts[2].lower() == "all":
+                default_p = zGemini.PRESET_PERSONAS["default"]
+                session["persona"]["preset"] = "default"
+                session["persona"]["name"] = default_p["name"]
+                session["persona"]["custom_persona"] = ""
+                session["persona"]["user_call"] = ""
+                self._save_session(skey, session)
+                return _format_md(
+                    "♻️ **已清空对话上下文与摘要，并重置人设为默认配置**（长期记忆已保留）。",
+                    [[("📊状态", "#chat status"), ("🚀开启聊天", "#chat start")]],
+                )
+            self._save_session(skey, session)
+            return _format_md(
+                "🧹 **已清空当前对话上下文与历史摘要**（长期记忆已保留），可以开启新话题啦！",
+                [[("📊状态", "#chat status"), ("🚀开启聊天", "#chat start")]],
+            )
+
+        # 8. #chat token
+        if sub in ("token", "tokens", "消耗"):
+            last_u = session.get("last_usage") or zGemini.get_last_token_usage()
+            total_u = session.get("total_usage", {})
+            last_str = zGemini.format_usage_text(last_u)
+            content = (
+                "🪙 **【Token 消耗查询】**\n"
+                f"• 最近单次消耗：`{last_str}`\n"
+                f"• 累计调用次数：`{total_u.get('calls', 0)}` 次\n"
+                f"• 累计输入 Token：`{total_u.get('prompt_tokens', 0)}`\n"
+                f"• 累计输出 Token：`{total_u.get('candidates_tokens', 0)}`\n"
+                f"• 累计总计 Token：`{total_u.get('total_tokens', 0)}`"
+            )
+            return _format_md(content, [[("📊聊天状态", "#chat status"), ("🔄刷新", "#chat token")]])
+
+        # 9. #chat persona / #chat 人设
+        if sub in ("persona", "人设", "role"):
+            return self._handle_persona_cmd(parts[2:], skey, session)
+
+        # 10. #chat memory / #chat 记忆
+        if sub in ("memory", "mem", "记忆", "印象"):
+            return self._handle_memory_cmd(parts[2:], skey, session)
+
+        # 11. #chat help
+        if sub in ("help", "?", "帮助"):
+            return self._render_help()
+
+        # 其他情况：将 #chat 后面的内容直接作为一句话聊一聊
+        direct_text = " ".join(parts[1:]).strip()
+        if direct_text:
+            res = self.chat_reply(
+                user_text=direct_text,
+                sender_openid=sender_openid,
+                group_id=group_id,
+                is_c2c=is_c2c,
+            )
+            return res.get("text", "")
+
+        return self._render_help()
+
+    def _render_status(
+        self, session: dict, sender_openid: str, group_id: str, is_c2c: bool
+    ) -> dict:
+        allowed, reason = self.can_use_chat(
+            sender_openid, group_id=group_id, is_c2c=is_c2c
+        )
+        active = bool(session.get("active", False))
+        persona = session["persona"]
+        last_u = session.get("last_usage")
+        total_u = session.get("total_usage", {})
+        max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
+        mode_badge = "🟢 已开启" if active else "⚪ 未开启"
+        perm_badge = "✅ 已授权" if allowed else f"❌ 未授权 ({reason})"
+        auto_comp_badge = "🟢 开启" if session.get("auto_compress", True) else "🔴 关闭"
+        custom_flag = (
+            "自定义人设"
+            if persona.get("custom_persona")
+            else f"预设: {persona.get('preset', 'default')}"
+        )
+        my_name = self.get_user_display_name(session, sender_openid) or "未设置"
+        scope_label = "私聊独立鱼" if (is_c2c or not group_id) else "群聊独立鱼"
+
+        content = (
+            f"💬 **【聊天状态 · {scope_label}】**\n"
+            f"• 聊天开关：{mode_badge}\n"
+            f"• 权限状态：{perm_badge}\n"
+            f"• 角色名字：**{persona.get('name', '小肥鱼')}** ({custom_flag})\n"
+            f"• 你的名字：`{my_name}`（`#chat myname <名字>` 修改）\n"
+            f"• 上下文记录：`{len(session.get('history', []))}/{max_hist}` 条 | 自动压缩：{auto_comp_badge}\n"
+            f"• 长期记忆：`{len(persona.get('memories', []))}` 条 | 历史摘要：{'有' if session.get('history_summary') else '无'}\n"
+            f"• 最近单次 Token：`{zGemini.format_usage_text(last_u)}`\n"
+            f"• 累计总计 Token：`{total_u.get('total_tokens', 0)}`"
+        )
+        toggle_btn = ("🛑停止聊天", "#chat stop") if active else ("🚀开启聊天", "#chat start")
+        kb = [
+            [toggle_btn, ("🗜️手动压缩", "#chat compress"), ("🧠记忆列表", "#chat memory list")],
+            [("🎭人设管理", "#chat persona list"), ("🪙Token查询", "#chat token"), ("❓帮助", "#chat help")],
+        ]
+        return _format_md(content, kb)
+
+    def _handle_persona_cmd(
+        self, p_args: list[str], skey: str, session: dict
+    ) -> dict:
+        action = p_args[0].lower() if p_args else "list"
+        persona = session["persona"]
+
+        if action in ("list", "ls", "列表"):
+            lines = ["🎭 **【预设人设列表】**"]
+            btn_row = []
+            for key, info in zGemini.PRESET_PERSONAS.items():
+                mark = (
+                    " ✅"
+                    if (not persona.get("custom_persona") and persona.get("preset") == key)
+                    else ""
+                )
+                lines.append(f"• `{key}` - **{info['name']}**（{info['title']}）{mark}")
+                btn_row.append((info["name"], f"#chat persona use {key}"))
+            lines.append("")
+            lines.append("💡 **自定义指令：**")
+            lines.append("• `#chat persona use <预设名>` - 切换预设")
+            lines.append("• `#chat persona set <人设描述>` - 自定义人设")
+            lines.append("• `#chat persona name <角色名>` - 修改角色名字")
+            lines.append("• `#chat persona call <称呼>` - 设置对你的称呼")
+            kb = [btn_row[:3]]
+            if len(btn_row) > 3:
+                kb.append(btn_row[3:6])
+            return _format_md("\n".join(lines), kb)
+
+        if action in ("use", "select", "切换"):
+            key = p_args[1].lower() if len(p_args) > 1 else ""
+            if key not in zGemini.PRESET_PERSONAS:
+                return _format_md(
+                    f"⚠️ 未找到预设人设 `{key}`，可选：`{', '.join(zGemini.PRESET_PERSONAS.keys())}`"
+                )
+            info = zGemini.PRESET_PERSONAS[key]
+            persona["preset"] = key
+            persona["name"] = info["name"]
+            persona["custom_persona"] = ""
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 切换预设人设 | session={skey} | preset={key}")
+            return _format_md(
+                f"✅ 已切换人设为 **{info['name']}**（{info['title']}）！",
+                [[("📊聊天状态", "#chat status"), ("🚀开启聊天", "#chat start")]],
+            )
+
+        if action in ("set", "custom", "自定义"):
+            desc = " ".join(p_args[1:]).strip()
+            if not desc:
+                return _format_md(
+                    "⚠️ 请提供自定义人设描述，例：`#chat persona set 你是一个毒舌但热心的编程学姐`"
+                )
+            persona["custom_persona"] = desc
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 设置自定义人设 | session={skey} | len={len(desc)}")
+            return _format_md(
+                f"✅ **自定义人设已保存！**\n> {desc}",
+                [[("📊聊天状态", "#chat status"), ("🧹清空上下文", "#chat clear")]],
+            )
+
+        if action in ("name", "名字"):
+            new_name = " ".join(p_args[1:]).strip()
+            if not new_name:
+                return _format_md("⚠️ 请提供角色名字，例：`#chat persona name 小鱼干`")
+            persona["name"] = new_name[:20]
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 修改角色名字 | session={skey} | name={persona['name']}")
+            return _format_md(f"✅ 已将角色名字修改为：**{persona['name']}**")
+
+        if action in ("call", "称呼"):
+            new_call = " ".join(p_args[1:]).strip()
+            if not new_call:
+                return _format_md("⚠️ 请提供称呼，例：`#chat persona call 指挥官`")
+            persona["user_call"] = new_call[:20]
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 修改称呼 | session={skey} | call={persona['user_call']}")
+            return _format_md(f"✅ 以后我会称呼你为：**{persona['user_call']}**")
+
+        return _format_md("⚠️ 未知人设子指令，请发送 `#chat persona list` 查看用法。")
+
+    def _handle_memory_cmd(
+        self, m_args: list[str], skey: str, session: dict
+    ) -> dict:
+        action = m_args[0].lower() if m_args else "list"
+        persona = session["persona"]
+        memories = persona.setdefault("memories", [])
+
+        if action in ("list", "ls", "列表"):
+            summary = session.get("history_summary", "")
+            lines = ["🧠 **【长期记忆与摘要】**"]
+            if summary:
+                lines.append(f"📝 **历史压缩摘要**：\n> {summary}\n")
+            if memories:
+                lines.append(f"📌 **长期记忆列表（{len(memories)} 条）**：")
+                for idx, item in enumerate(memories, 1):
+                    lines.append(f"{idx}. {item}")
+            else:
+                lines.append("当前还没有记录任何长期记忆。可使用 `#chat memory add <内容>` 添加，或使用 `#chat compress` 自动提取！")
+            lines.append("\n💡 可使用 `#chat memory add <内容>` / `#chat memory del <序号>` / `#chat memory clear` 管理。")
+            return _format_md(
+                "\n".join(lines),
+                [[("🗜️压缩提取记忆", "#chat compress"), ("📊聊天状态", "#chat status")]],
+            )
+
+        if action in ("add", "添加"):
+            text = " ".join(m_args[1:]).strip()
+            if not text:
+                return _format_md("⚠️ 请输入要记住的内容，例：`#chat memory add 我喜欢喝生椰拿铁`")
+            memories.append(text[:120])
+            if len(memories) > MAX_LONG_TERM_MEMORIES:
+                del memories[:-MAX_LONG_TERM_MEMORIES]
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 手动添加记忆 | session={skey} | total={len(memories)}")
+            return _format_md(f"✅ 已记住：`{text[:120]}`（当前共 {len(memories)} 条记忆）")
+
+        if action in ("del", "remove", "rm", "删除"):
+            if len(m_args) < 2 or not m_args[1].isdigit():
+                return _format_md("⚠️ 请提供要删除的记忆序号，例：`#chat memory del 1`")
+            idx = int(m_args[1]) - 1
+            if idx < 0 or idx >= len(memories):
+                return _format_md(f"⚠️ 序号无效，当前共有 {len(memories)} 条记忆。")
+            removed = memories.pop(idx)
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 删除记忆 | session={skey} | removed={removed}")
+            return _format_md(f"🗑️ 已遗忘记忆：`{removed}`")
+
+        if action in ("clear", "清空"):
+            persona["memories"] = []
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 清空长期记忆 | session={skey}")
+            return _format_md("🧹 已清空所有长期记忆。")
+
+        return _format_md("⚠️ 未知记忆子指令，可用：`list` / `add` / `del` / `clear`")
+
+    def _render_help(self) -> dict:
+        content = (
+            "💬 **【聊天指令帮助（每群/私聊独立鱼）】**\n"
+            "• `#chat start` / `#chat stop` - 开启 / 停止聊天模式\n"
+            "• `#chat status` - 查看聊天状态、人设、上下文与 Token 消耗\n"
+            "• `#chat myname <名字>` - 自定义你自己的名字\n"
+            "• `#chat persona list` - 查看并切换预设人设\n"
+            "• `#chat persona set <描述>` - 自定义角色人设\n"
+            "• `#chat persona name <角色名>` / `call <称呼>` - 自定义角色名与称呼\n"
+            "• `#chat compress` - 手动调用 API 压缩上下文并提取长期记忆\n"
+            "• `#chat auto_compress on/off` - 开启/关闭满 200 条自动压缩\n"
+            "• `#chat memory list/add/del/clear` - 查看与管理长期记忆\n"
+            "• `#chat clear` / `#chat reset all` - 清空上下文 / 重置人设\n"
+            "• `#chat token` - 查询最近单次与累计 Token 消耗"
+        )
+        kb = [
+            [("🚀开启聊天", "#chat start"), ("🛑停止聊天", "#chat stop")],
+            [("🎭人设列表", "#chat persona list"), ("🗜️压缩记忆", "#chat compress")],
+        ]
+        return _format_md(content, kb)
