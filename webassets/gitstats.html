@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Git 历史统计与提交排行 - Perseus</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+    <link rel="stylesheet" href="codestatus.css">
+    <link rel="stylesheet" href="git.css">
+</head>
+<body>
+    <div class="ambient-glow" data-html2canvas-ignore="true"></div>
+    <div id="toast-container" class="toast-container" data-html2canvas-ignore="true"></div>
+
+    <div class="container" id="gitstats-capture-root">
+        <!-- 统一顶部 Header + 导航 -->
+        <header class="header">
+            <div class="header-content">
+                <div class="title-wrapper">
+                    <div class="logo-icon">📊</div>
+                    <h1>Git 历史统计与提交排行</h1>
+                </div>
+                <nav class="module-nav" aria-label="功能导航" data-html2canvas-ignore="true">
+                    <a href="codestatus.html" class="nav-pill">⚡ 代码统计</a>
+                    <a href="gitstats.html" class="nav-pill active">📊 Git 历史统计</a>
+                    <a href="gitworkbench.html" class="nav-pill">🛠️ Git 工作台</a>
+                </nav>
+                <div id="repo-badge" class="target-dir-badge" title="目标仓库">
+                    <span class="pulse-dot"></span>
+                    <span class="dir-text">载入中...</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- 控制与缓存状态栏 -->
+        <section class="toolbar-bar glass-panel">
+            <div class="toolbar-group">
+                <span class="git-branch-pill" id="stats-branch-pill">🌿 -</span>
+                <span class="cache-badge" id="cache-status-badge">⏳ 正在读取缓存...</span>
+            </div>
+            <div class="toolbar-group" data-html2canvas-ignore="true">
+                <label class="checkbox-label">
+                    <input type="checkbox" id="exclude-merges-toggle">
+                    <span>排除 Merge 提交</span>
+                </label>
+                <button id="btn-incremental-refresh" class="btn btn-sm" title="按当前 HEAD 增量同步新提交">🔄 增量刷新</button>
+                <button id="btn-force-rebuild" class="btn btn-sm" title="忽略缓存全量重建 Git 历史索引">⚡ 重建缓存</button>
+                <button id="btn-export-screenshot" class="btn btn-sm btn-primary" title="将当前 Git 统计报告保存为高清 PNG 截图">📸 一键保存截图</button>
+            </div>
+        </section>
+
+        <!-- KPI 概览卡片 -->
+        <section class="git-kpi-grid">
+            <div class="card bento-card">
+                <div class="card-icon files-icon">📦</div>
+                <div class="card-info">
+                    <h3>总提交数</h3>
+                    <p id="kpi-commits" class="stat-value">-</p>
+                    <div id="kpi-commits-sub" class="stat-subvalue">-</div>
+                </div>
+            </div>
+            <div class="card bento-card">
+                <div class="card-icon lines-icon">➕</div>
+                <div class="card-info">
+                    <h3>累计代码变更</h3>
+                    <p id="kpi-churn" class="stat-value">-</p>
+                    <div id="kpi-churn-sub" class="stat-subvalue">-</div>
+                </div>
+            </div>
+            <div class="card bento-card">
+                <div class="card-icon chars-icon">👥</div>
+                <div class="card-info">
+                    <h3>贡献者 / 活跃天</h3>
+                    <p id="kpi-authors" class="stat-value">-</p>
+                    <div id="kpi-active-days" class="stat-subvalue">-</div>
+                </div>
+            </div>
+            <div class="card bento-card">
+                <div class="card-icon max-icon">⚡</div>
+                <div class="card-info">
+                    <h3>单次平均变更</h3>
+                    <p id="kpi-avg-changes" class="stat-value">-</p>
+                    <div id="kpi-date-range" class="stat-subvalue">-</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 历史提交趋势图 -->
+        <section class="chart-section glass-panel auto-height">
+            <div class="panel-header">
+                <h2>📈 历史提交与代码增删趋势</h2>
+                <div class="segmented-control" id="granularity-control">
+                    <button class="seg-btn active" data-granularity="daily">按日</button>
+                    <button class="seg-btn" data-granularity="weekly">按周</button>
+                    <button class="seg-btn" data-granularity="monthly">按月</button>
+                </div>
+            </div>
+            <div id="chart-trend" class="echarts-container"></div>
+        </section>
+
+        <!-- 近一年活跃热力图 -->
+        <section class="chart-section glass-panel auto-height">
+            <div class="panel-header">
+                <h2>🔥 近一年每日提交热力图</h2>
+                <span class="badge-count" id="heatmap-badge">365 天活跃记录</span>
+            </div>
+            <div id="chart-heatmap" class="heatmap-container"></div>
+        </section>
+
+        <!-- 时段分布双图 -->
+        <section class="charts-two-col">
+            <div class="chart-section glass-panel auto-height">
+                <div class="panel-header">
+                    <h2>🕒 24 小时提交活跃分布</h2>
+                    <span class="badge-count">按小时</span>
+                </div>
+                <div id="chart-hourly" class="echarts-container" style="height: 300px;"></div>
+            </div>
+            <div class="chart-section glass-panel auto-height">
+                <div class="panel-header">
+                    <h2>📅 星期提交活跃分布</h2>
+                    <span class="badge-count">周一至周日</span>
+                </div>
+                <div id="chart-weekday" class="echarts-container" style="height: 300px;"></div>
+            </div>
+        </section>
+
+        <!-- 单次提交记录排行 (图表 + 排行表) -->
+        <section class="chart-section glass-panel auto-height">
+            <div class="panel-header">
+                <h2>🏆 单次提交记录排行 (Top 20)</h2>
+                <div class="segmented-control" id="ranking-metric-control">
+                    <button class="seg-btn active" data-metric="by_total_changes">总变更行数</button>
+                    <button class="seg-btn" data-metric="by_insertions">新增行数 (+)</button>
+                    <button class="seg-btn" data-metric="by_deletions">删除行数 (-)</button>
+                    <button class="seg-btn" data-metric="by_files_changed">修改文件数</button>
+                </div>
+            </div>
+            <div id="chart-ranking" class="echarts-container" style="height: 380px;"></div>
+            <div class="table-container custom-scrollbar" style="max-height: 460px; margin-top: 18px;">
+                <table id="ranking-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Commit</th>
+                            <th>提交信息</th>
+                            <th>作者</th>
+                            <th>时间</th>
+                            <th>文件数</th>
+                            <th>新增 / 删除</th>
+                            <th>总变更</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- 贡献者排行 & 高频修改文件排行 -->
+        <section class="content-grid">
+            <div class="panel glass-panel">
+                <div class="panel-header">
+                    <h2>👥 贡献者统计排行</h2>
+                    <span class="badge-count" id="authors-count-badge">0 人</span>
+                </div>
+                <div class="table-container custom-scrollbar">
+                    <table id="authors-table">
+                        <thead>
+                            <tr>
+                                <th>作者</th>
+                                <th>提交数</th>
+                                <th>活跃天</th>
+                                <th>新增 / 删除</th>
+                                <th>净增</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="panel glass-panel">
+                <div class="panel-header">
+                    <h2>🔥 高频修改文件排行 (Top 40)</h2>
+                    <span class="badge-count" id="hotspots-count-badge">0 个文件</span>
+                </div>
+                <div class="table-container custom-scrollbar">
+                    <table id="hotspots-table">
+                        <thead>
+                            <tr>
+                                <th>文件路径</th>
+                                <th>修改次数</th>
+                                <th>累计新增</th>
+                                <th>累计删除</th>
+                                <th>总变更</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- 提交详情与 Diff 弹窗 -->
+    <div id="commit-detail-modal" class="modal-backdrop" data-html2canvas-ignore="true">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="modal-commit-title">提交详情</h3>
+                <div class="toolbar-group">
+                    <a id="modal-edit-link" href="gitworkbench.html" class="btn btn-sm btn-primary">✏️ 去工作台编辑信息</a>
+                    <button id="modal-close-btn" class="btn btn-sm">✕ 关闭</button>
+                </div>
+            </div>
+            <div class="modal-body custom-scrollbar">
+                <div id="modal-commit-meta" class="commit-detail-meta"></div>
+                <div id="modal-commit-body" class="commit-body-box" style="display: none;"></div>
+                <div id="modal-commit-files" style="margin-bottom: 14px;"></div>
+                <div id="modal-commit-diff" class="diff-viewer custom-scrollbar">载入中...</div>
+            </div>
+        </div>
+    </div>
+
+    <script src="screenshot-export.js"></script>
+    <script src="gitstats.js"></script>
+</body>
+</html>

@@ -4,13 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>代码状态与统计 - CodeStatus</title>
-    <!-- 引入 Apache ECharts -->
+    <!-- 引入 Apache ECharts 与 html2canvas -->
     <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
     <link rel="stylesheet" href="codestatus.css">
+    <link rel="stylesheet" href="git.css">
 </head>
 <body>
-    <div class="ambient-glow"></div>
-    <div class="container">
+    <div class="ambient-glow" data-html2canvas-ignore="true"></div>
+    <div id="toast-container" class="toast-container" data-html2canvas-ignore="true"></div>
+
+    <div class="container" id="codestatus-capture-root">
         <!-- 现代炫酷 Header -->
         <header class="header">
             <div class="header-content">
@@ -18,6 +22,11 @@
                     <div class="logo-icon">⚡</div>
                     <h1>代码仓库状态与统计</h1>
                 </div>
+                <nav class="module-nav" aria-label="功能导航" data-html2canvas-ignore="true">
+                    <a href="codestatus.html" class="nav-pill active">⚡ 代码统计</a>
+                    <a href="gitstats.html" class="nav-pill">📊 Git 历史统计</a>
+                    <a href="gitworkbench.html" class="nav-pill">🛠️ Git 工作台</a>
+                </nav>
                 <div id="target-dir" class="target-dir-badge" title="目标文件夹">
                     <span class="pulse-dot"></span>
                     <span class="dir-text">载入中...</span>
@@ -25,13 +34,30 @@
             </div>
         </header>
 
-        <!-- 概览卡片区 (Bento Grid) -->
-        <div class="stats-cards">
+        <!-- Git 仓库速览条 + 操作栏 -->
+        <section class="toolbar-bar glass-panel codestatus-toolbar">
+            <div class="git-quick-left" id="git-quick-left">
+                <span class="git-branch-pill" id="git-branch-pill" style="display:none;">🌿 -</span>
+                <span class="git-meta-pill" id="git-commits-pill" style="display:none;">📦 0 提交</span>
+                <span class="git-meta-pill" id="git-status-pill" style="display:none;">✨ 工作区干净</span>
+                <span class="git-head-msg" id="git-head-msg" title="">正在读取仓库信息...</span>
+            </div>
+            <div class="toolbar-group" data-html2canvas-ignore="true">
+                <button id="btn-rescan" class="btn btn-sm" title="重新扫描仓库代码">🔄 重新扫描</button>
+                <button id="btn-export-screenshot" class="btn btn-sm btn-primary" title="将当前统计页面保存为高清 PNG 截图">📸 一键保存截图</button>
+                <a href="gitstats.html" class="btn btn-sm">📊 Git 统计</a>
+                <a href="gitworkbench.html" class="btn btn-sm">🛠️ Git 工作台</a>
+            </div>
+        </section>
+
+        <!-- 概览卡片区 (4 列 Bento Grid) -->
+        <div class="stats-cards stats-cards-4">
             <div class="card bento-card">
                 <div class="card-icon files-icon">📂</div>
                 <div class="card-info">
                     <h3>总文件数</h3>
                     <p id="stat-files" class="stat-value">-</p>
+                    <div id="stat-total-size" class="stat-subvalue">总大小: -</div>
                 </div>
                 <div class="card-glow"></div>
             </div>
@@ -40,6 +66,7 @@
                 <div class="card-info">
                     <h3>总代码行数</h3>
                     <p id="stat-lines" class="stat-value">-</p>
+                    <div id="stat-avg-lines-sub" class="stat-subvalue">平均: -</div>
                 </div>
                 <div class="card-glow"></div>
             </div>
@@ -48,6 +75,16 @@
                 <div class="card-info">
                     <h3>总字符数</h3>
                     <p id="stat-chars" class="stat-value">-</p>
+                    <div id="stat-density-sub" class="stat-subvalue">平均行宽: -</div>
+                </div>
+                <div class="card-glow"></div>
+            </div>
+            <div class="card bento-card">
+                <div class="card-icon lang-icon">🏆</div>
+                <div class="card-info">
+                    <h3>主力编程语言</h3>
+                    <p id="stat-top-lang" class="stat-value">-</p>
+                    <div id="stat-top-lang-sub" class="stat-subvalue">占比: -</div>
                 </div>
                 <div class="card-glow"></div>
             </div>
@@ -71,25 +108,44 @@
                     <div class="avg-stats-row">
                         <span>平均行数: <strong id="stat-avg-lines">-</strong></span>
                         <span>平均字符: <strong id="stat-avg-chars">-</strong></span>
+                        <span>平均大小: <strong id="stat-avg-size">-</strong></span>
                     </div>
                 </div>
                 <div class="card-glow"></div>
             </div>
         </div>
 
-        <!-- ECharts 炫酷图表区 1: 语言分布图 -->
-        <div class="chart-section glass-panel" id="section-lang-chart">
-            <div class="panel-header">
-                <h2>📊 语言代码行数与分布图表</h2>
-                <span class="badge-count" id="chart-badge">多维可视化</span>
+        <!-- ECharts 图表区 1: 语言分布柱状图 + 语言占比环形图 -->
+        <div class="charts-two-col" id="section-lang-chart">
+            <div class="chart-section glass-panel auto-height">
+                <div class="panel-header">
+                    <h2>📊 语言代码行数与文件数</h2>
+                    <span class="badge-count" id="chart-badge">多维可视化</span>
+                </div>
+                <div id="echarts-container" class="echarts-container"></div>
             </div>
-            <div id="echarts-container" class="echarts-container"></div>
+            <div class="chart-section glass-panel auto-height">
+                <div class="panel-header">
+                    <h2>🍩 语言代码占比环形图</h2>
+                    <span class="badge-count" id="pie-badge">按行数占比</span>
+                </div>
+                <div id="echarts-pie-container" class="echarts-container"></div>
+            </div>
         </div>
 
-        <!-- ECharts 炫酷图表区 2: 文件 Top 柱状图（行数与字符数双 Y 轴对等规模/多系列对比展示） -->
-        <div class="chart-section glass-panel" id="section-top-chart">
+        <!-- ECharts 图表区 2: 目录/模块代码分布图 -->
+        <div class="chart-section glass-panel auto-height" id="section-dir-chart">
             <div class="panel-header">
-                <h2>🚀 单文件规模 Top 柱状图 (行数与字符数双 Y 轴对比)</h2>
+                <h2>🗂️ 目录 / 模块代码规模分布</h2>
+                <span class="badge-count" id="dir-chart-badge">顶层模块聚合</span>
+            </div>
+            <div id="echarts-dir-container" class="echarts-container" style="height: 320px;"></div>
+        </div>
+
+        <!-- ECharts 图表区 3: 文件 Top 柱状图 -->
+        <div class="chart-section glass-panel auto-height" id="section-top-chart">
+            <div class="panel-header">
+                <h2>🚀 单文件规模 Top 柱状图 (行数与字符数双轴对比)</h2>
                 <span class="badge-count" id="top-chart-badge">Top 15 文件</span>
             </div>
             <div id="echarts-top-container" class="echarts-container"></div>
@@ -103,13 +159,14 @@
                     <h2>📈 各语言统计</h2>
                     <span class="badge-count" id="lang-count-badge">0 种语言</span>
                 </div>
+                <div class="lang-table-tip">💡 点击任意语言行可快速筛选右侧文件列表</div>
                 <div class="table-container custom-scrollbar">
                     <table id="lang-table">
                         <thead>
                             <tr>
                                 <th>语言</th>
                                 <th>文件数</th>
-                                <th>行数</th>
+                                <th>行数 / 占比</th>
                                 <th>字符数</th>
                             </tr>
                         </thead>
@@ -126,24 +183,25 @@
                     <h2>📁 文件详情列表</h2>
                     <span class="badge-count" id="file-count-badge">0 个文件</span>
                 </div>
-                <div class="filter-controls">
+                <div class="filter-controls" data-html2canvas-ignore="true">
                     <div class="search-box">
                         <span class="search-icon">🔍</span>
-                        <input type="text" id="search-input" placeholder="搜索文件名...">
+                        <input type="text" id="search-input" placeholder="搜索文件名或路径...">
                     </div>
                     <div class="filter-box">
                         <select id="lang-filter">
                             <option value="">所有语言/类型</option>
                         </select>
                     </div>
+                    <button id="btn-clear-filter" class="btn btn-sm" style="display:none;">✕ 清除筛选</button>
                 </div>
                 <div class="table-container custom-scrollbar file-list-container">
                     <table id="file-table">
                         <thead>
                             <tr>
-                                <th class="sortable" data-sort="name">文件名 ↕</th>
+                                <th class="sortable" data-sort="name">文件 / 路径 ↕</th>
                                 <th class="sortable" data-sort="language">语言 ↕</th>
-                                <th class="sortable" data-sort="lines">行数 ↕</th>
+                                <th class="sortable" data-sort="lines">行数 / 占比 ↕</th>
                                 <th class="sortable" data-sort="chars">字符数 ↕</th>
                                 <th class="sortable" data-sort="size">大小 ↕</th>
                             </tr>
@@ -157,11 +215,11 @@
         </div>
 
         <!-- 留出底部控制面板高度的占位符，防止内容被遮挡 -->
-        <div class="footer-spacer"></div>
+        <div class="footer-spacer" data-html2canvas-ignore="true"></div>
     </div>
 
-    <!-- 图表显示控制面板：固定在页面最底部 (Footer 区域)，提供美观的开关复选框 -->
-    <footer class="footer-control-panel">
+    <!-- 图表显示控制面板：固定在页面最底部 (Footer 区域) -->
+    <footer class="footer-control-panel" data-html2canvas-ignore="true">
         <div class="footer-panel-content">
             <div class="footer-brand">
                 <span>🎛️ 图表显示控制</span>
@@ -169,16 +227,21 @@
             <div class="checkbox-group">
                 <label class="checkbox-label">
                     <input type="checkbox" id="toggle-lang-chart" checked>
-                    <span>语言代码行数与分布图</span>
+                    <span>语言分布与占比图</span>
+                </label>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="toggle-dir-chart" checked>
+                    <span>目录模块分布图</span>
                 </label>
                 <label class="checkbox-label">
                     <input type="checkbox" id="toggle-top-chart" checked>
-                    <span>单文件规模 Top 双轴柱状图</span>
+                    <span>单文件规模 Top 图</span>
                 </label>
             </div>
         </div>
     </footer>
 
+    <script src="screenshot-export.js"></script>
     <script src="codestatus.js"></script>
 </body>
 </html>

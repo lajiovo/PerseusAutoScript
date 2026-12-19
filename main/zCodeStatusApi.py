@@ -206,7 +206,14 @@ def get_code_stats():
             })
             
     file_details.sort(key=lambda x: x['lines'], reverse=True)
-    
+
+    git_summary = None
+    try:
+        from zGitApi import get_git_overview_summary
+        git_summary = get_git_overview_summary(root_abs)
+    except Exception:
+        git_summary = {'is_git_repo': False}
+
     return jsonify({
         'status': 'success',
         'target_directory': root_abs,
@@ -214,7 +221,8 @@ def get_code_stats():
         'total_chars': total_chars,
         'total_lines': total_lines,
         'languages': lang_stats,
-        'files': file_details
+        'files': file_details,
+        'git_summary': git_summary
     })
 
 @codestatus_bp.route('/', defaults={'filename': 'codestatus.html'}, methods=['GET'])

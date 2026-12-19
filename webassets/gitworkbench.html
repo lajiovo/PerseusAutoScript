@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Git 工作台 - Perseus</title>
+    <link rel="stylesheet" href="codestatus.css">
+    <link rel="stylesheet" href="git.css">
+</head>
+<body>
+    <div class="ambient-glow"></div>
+    <div id="toast-container" class="toast-container"></div>
+
+    <div class="container">
+        <!-- 统一顶部 Header + 导航 -->
+        <header class="header">
+            <div class="header-content">
+                <div class="title-wrapper">
+                    <div class="logo-icon">🛠️</div>
+                    <h1>Git 工作台与提交管理</h1>
+                </div>
+                <nav class="module-nav" aria-label="功能导航">
+                    <a href="codestatus.html" class="nav-pill">⚡ 代码统计</a>
+                    <a href="gitstats.html" class="nav-pill">📊 Git 历史统计</a>
+                    <a href="gitworkbench.html" class="nav-pill active">🛠️ Git 工作台</a>
+                </nav>
+                <div id="repo-badge" class="target-dir-badge" title="目标仓库">
+                    <span class="pulse-dot"></span>
+                    <span class="dir-text">载入中...</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- 分支与远程同步工具栏 -->
+        <section class="toolbar-bar glass-panel">
+            <div class="toolbar-group">
+                <span style="font-size:13px;color:var(--text-muted);">🌿 分支:</span>
+                <select id="branch-select" class="select-input" style="width:auto;min-width:150px;padding:7px 12px;"></select>
+                <button id="btn-new-branch" class="btn btn-sm">＋ 新建分支</button>
+                <span id="sync-status-pill" class="git-meta-pill">同步状态检查中...</span>
+            </div>
+            <div class="toolbar-group">
+                <button id="btn-fetch" class="btn btn-sm">⬇️ Fetch</button>
+                <button id="btn-pull" class="btn btn-sm">🔄 Pull</button>
+                <button id="btn-push" class="btn btn-sm btn-primary">⬆️ Push</button>
+                <button id="btn-stash-modal" class="btn btn-sm">📦 Stash (<span id="stash-count">0</span>)</button>
+                <button id="btn-refresh-all" class="btn btn-sm">↻ 刷新</button>
+            </div>
+        </section>
+
+        <!-- 主双栏工作区 -->
+        <div class="workbench-grid">
+            <!-- 左栏：暂存区、工作区、提交表单 -->
+            <div class="workbench-col">
+                <section class="glass-panel auto-height">
+                    <div class="panel-header">
+                        <h2>📂 工作区更改</h2>
+                        <span id="working-tree-badge" class="badge-count">检查中...</span>
+                    </div>
+
+                    <!-- 暂存区 -->
+                    <div class="file-status-section">
+                        <div class="file-status-title">
+                            <span>已暂存 (Staged · <span id="staged-count">0</span>)</span>
+                            <button id="btn-unstage-all" class="btn btn-xs">全部取消暂存</button>
+                        </div>
+                        <div id="staged-list" class="file-status-list custom-scrollbar"></div>
+                    </div>
+
+                    <!-- 未暂存 & 未跟踪 -->
+                    <div class="file-status-section" style="margin-bottom: 0;">
+                        <div class="file-status-title">
+                            <span>未暂存 / 未跟踪 (<span id="unstaged-count">0</span>)</span>
+                            <button id="btn-stage-all" class="btn btn-xs btn-primary">全部暂存</button>
+                        </div>
+                        <div id="unstaged-list" class="file-status-list custom-scrollbar"></div>
+                    </div>
+                </section>
+
+                <!-- 提交面板 -->
+                <section class="glass-panel auto-height">
+                    <div class="panel-header">
+                        <h2>✍️ 提交更改 (Commit)</h2>
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="commit-amend-toggle">
+                            <span>Amend 上次提交</span>
+                        </label>
+                    </div>
+                    <div class="form-field">
+                        <label for="commit-subject">提交标题 (Subject)</label>
+                        <input type="text" id="commit-subject" class="text-input" placeholder="例如: feat: 新增 Git 历史统计与工作台">
+                    </div>
+                    <div class="form-field">
+                        <label for="commit-body">详细描述 (Body，可选)</label>
+                        <textarea id="commit-body" class="text-area" placeholder="补充本次提交的详细说明..."></textarea>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;">
+                        <button id="btn-submit-commit" class="btn btn-success">✅ 提交 (Commit)</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 右栏：实时 Diff 预览 + 提交历史列表 -->
+            <div class="workbench-col">
+                <!-- 实时 Diff 预览 -->
+                <section class="glass-panel auto-height" id="diff-panel">
+                    <div class="panel-header">
+                        <h2 id="diff-panel-title">🔍 文件 Diff 预览</h2>
+                        <span id="diff-panel-badge" class="badge-count">点击左侧文件查看</span>
+                    </div>
+                    <div id="working-diff-viewer" class="diff-viewer custom-scrollbar" style="max-height: 300px;">
+                        <div class="empty-state">点击左侧「已暂存」或「未暂存」中的任意文件即可在此查看实时 Diff</div>
+                    </div>
+                </section>
+
+                <!-- 提交历史与信息编辑 -->
+                <section class="glass-panel auto-height">
+                    <div class="panel-header">
+                        <h2>📜 提交历史 & 提交信息编辑</h2>
+                        <span id="commits-total-badge" class="badge-count">0 条提交</span>
+                    </div>
+
+                    <div class="filter-controls">
+                        <div class="search-box">
+                            <span class="search-icon">🔍</span>
+                            <input type="text" id="commit-search-input" placeholder="搜索 Hash / 标题 / 描述 / 作者...">
+                        </div>
+                        <div class="filter-box">
+                            <select id="commit-author-filter">
+                                <option value="">所有作者</option>
+                            </select>
+                        </div>
+                        <label class="checkbox-label" style="padding: 0 4px;">
+                            <input type="checkbox" id="history-exclude-merges">
+                            <span>排除 Merge</span>
+                        </label>
+                    </div>
+
+                    <div class="table-container custom-scrollbar" style="max-height: 540px;">
+                        <table id="commits-table">
+                            <thead>
+                                <tr>
+                                    <th>Commit</th>
+                                    <th>提交信息</th>
+                                    <th>作者</th>
+                                    <th>时间</th>
+                                    <th>变更</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+
+                    <div class="pagination-bar">
+                        <span id="pagination-info">第 1 / 1 页</span>
+                        <div class="toolbar-group">
+                            <button id="btn-prev-page" class="btn btn-sm">← 上一页</button>
+                            <button id="btn-next-page" class="btn btn-sm">下一页 →</button>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- 编辑提交信息弹窗 -->
+    <div id="edit-msg-modal" class="modal-backdrop">
+        <div class="modal-dialog compact">
+            <div class="modal-header">
+                <h3>✏️ 编辑提交信息</h3>
+                <button id="edit-modal-close" class="btn btn-sm">✕ 关闭</button>
+            </div>
+            <div class="modal-body custom-scrollbar">
+                <div id="edit-commit-info" class="info-banner"></div>
+                <div id="edit-commit-warning" class="warning-banner" style="display: none;"></div>
+                <div class="form-field">
+                    <label for="edit-subject-input">提交标题 (Subject)</label>
+                    <input type="text" id="edit-subject-input" class="text-input" placeholder="输入新的提交标题...">
+                </div>
+                <div class="form-field">
+                    <label for="edit-body-input">提交正文 (Body，可选)</label>
+                    <textarea id="edit-body-input" class="text-area" style="min-height: 120px;" placeholder="输入新的详细描述..."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button id="edit-modal-cancel" class="btn btn-sm">取消</button>
+                <button id="edit-modal-save" class="btn btn-sm btn-primary">💾 保存修改</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 提交详情与 Diff 弹窗 -->
+    <div id="commit-detail-modal" class="modal-backdrop">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="detail-modal-title">提交详情</h3>
+                <div class="toolbar-group">
+                    <button id="detail-modal-edit-btn" class="btn btn-sm btn-primary">✏️ 编辑提交信息</button>
+                    <button id="detail-modal-close" class="btn btn-sm">✕ 关闭</button>
+                </div>
+            </div>
+            <div class="modal-body custom-scrollbar">
+                <div id="detail-modal-meta" class="commit-detail-meta"></div>
+                <div id="detail-modal-body" class="commit-body-box" style="display: none;"></div>
+                <div id="detail-modal-files" style="margin-bottom: 14px;"></div>
+                <div id="detail-modal-diff" class="diff-viewer custom-scrollbar">载入中...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Stash 管理弹窗 -->
+    <div id="stash-modal" class="modal-backdrop">
+        <div class="modal-dialog compact">
+            <div class="modal-header">
+                <h3>📦 Stash 储藏管理</h3>
+                <button id="stash-modal-close" class="btn btn-sm">✕ 关闭</button>
+            </div>
+            <div class="modal-body custom-scrollbar">
+                <div class="info-banner">编辑历史提交前如果工作区有未提交修改，可先一键储藏 (Stash)，编辑完成后再弹出恢复。</div>
+                <div style="display:flex;gap:8px;margin-bottom:16px;">
+                    <input type="text" id="stash-msg-input" class="text-input" placeholder="Stash 备注信息（可选）">
+                    <button id="btn-stash-push" class="btn btn-primary">＋ 储藏当前更改</button>
+                </div>
+                <div id="stash-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新建分支弹窗 -->
+    <div id="new-branch-modal" class="modal-backdrop">
+        <div class="modal-dialog compact">
+            <div class="modal-header">
+                <h3>🌿 新建分支</h3>
+                <button id="branch-modal-close" class="btn btn-sm">✕ 关闭</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-field">
+                    <label for="new-branch-name">新分支名称</label>
+                    <input type="text" id="new-branch-name" class="text-input" placeholder="例如: feat/git-workbench">
+                </div>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="new-branch-checkout" checked>
+                    <span>创建后立即切换到该分支</span>
+                </label>
+            </div>
+            <div class="modal-footer">
+                <button id="branch-modal-cancel" class="btn btn-sm">取消</button>
+                <button id="branch-modal-create" class="btn btn-sm btn-primary">创建分支</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="gitworkbench.js"></script>
+</body>
+</html>
