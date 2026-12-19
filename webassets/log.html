@@ -15,9 +15,13 @@
             --accent-color: #58a6ff;
             --accent-hover: #1f6feb;
             --danger-color: #f85149;
-            --success-color: #2ea043;
+            --danger-bg: rgba(248, 81, 73, 0.14);
+            --success-color: #3fb950;
             --warning-color: #d29922;
+            --warning-bg: rgba(210, 153, 34, 0.16);
             --code-bg: #010409;
+            --mark-bg: rgba(210, 153, 34, 0.4);
+            --mark-active-bg: #f0883e;
         }
 
         .light-theme {
@@ -29,16 +33,20 @@
             --accent-color: #0969da;
             --accent-hover: #1f6feb;
             --danger-color: #cf222e;
+            --danger-bg: rgba(207, 34, 46, 0.1);
             --success-color: #1a7f37;
             --warning-color: #9a6700;
+            --warning-bg: rgba(154, 103, 0, 0.12);
             --code-bg: #f6f8fa;
+            --mark-bg: rgba(255, 212, 59, 0.55);
+            --mark-active-bg: #fb923c;
         }
 
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
         }
 
         body {
@@ -54,20 +62,23 @@
         header {
             background-color: var(--panel-bg);
             border-bottom: 1px solid var(--border-color);
-            padding: 10px 20px;
+            padding: 10px 18px;
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 12px;
         }
 
         .header-title {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
+            min-width: 0;
         }
 
         .header-title h1 {
-            font-size: 1.2rem;
+            font-size: 1.15rem;
+            white-space: nowrap;
         }
 
         .badge {
@@ -77,78 +88,95 @@
             border-radius: 12px;
             font-size: 0.75rem;
             font-weight: 600;
+            white-space: nowrap;
         }
 
-        /* 要求的 category-bar 分类栏 */
-        .category-bar {
+        /* 动态文件夹快捷切换栏 */
+        .folder-bar {
             background-color: var(--panel-bg);
             border-bottom: 1px solid var(--border-color);
-            padding: 8px 20px;
+            padding: 7px 18px;
             display: flex;
             align-items: center;
             gap: 8px;
             flex-wrap: wrap;
         }
 
-        .cat-btn {
+        .folder-pill {
             background-color: var(--code-bg);
             border: 1px solid var(--border-color);
             color: var(--text-color);
-            padding: 4px 10px;
-            border-radius: 20px;
+            padding: 4px 11px;
+            border-radius: 18px;
             font-size: 0.8rem;
             cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
             transition: all 0.15s;
         }
 
-        .cat-btn:hover {
+        .folder-pill:hover {
             border-color: var(--accent-color);
         }
 
-        .cat-btn.active {
+        .folder-pill.active {
             background-color: var(--accent-color);
             color: #ffffff;
             border-color: var(--accent-color);
             font-weight: 600;
         }
 
+        .folder-pill .count-tag {
+            font-size: 0.7rem;
+            padding: 0 5px;
+            border-radius: 10px;
+            background: rgba(128, 128, 128, 0.22);
+        }
+
+        .folder-pill.active .count-tag {
+            background: rgba(255, 255, 255, 0.25);
+        }
+
         .main-container {
             display: flex;
             flex: 1;
             overflow: hidden;
+            min-height: 0;
         }
 
         aside {
-            width: 320px;
+            width: 300px;
             background-color: var(--panel-bg);
             border-right: 1px solid var(--border-color);
             display: flex;
             flex-direction: column;
-            padding: 16px;
-            gap: 12px;
+            padding: 14px;
+            gap: 10px;
+            flex-shrink: 0;
         }
 
         .control-group {
             display: flex;
             flex-direction: column;
-            gap: 6px;
+            gap: 5px;
         }
 
         label {
-            font-size: 0.85rem;
+            font-size: 0.8rem;
             color: var(--text-muted);
             font-weight: 500;
         }
 
-        select, input, button {
+        select, input[type="text"], input[type="datetime-local"], button {
             background-color: var(--code-bg);
             border: 1px solid var(--border-color);
             color: var(--text-color);
-            padding: 8px 12px;
+            padding: 6px 10px;
             border-radius: 6px;
-            font-size: 0.9rem;
+            font-size: 0.84rem;
             outline: none;
-            transition: border-color 0.2s;
+            transition: border-color 0.2s, background-color 0.15s;
         }
 
         select:focus, input:focus {
@@ -161,10 +189,11 @@
             border: 1px solid var(--border-color);
             border-radius: 6px;
             background-color: var(--code-bg);
+            min-height: 0;
         }
 
         .file-item {
-            padding: 10px 12px;
+            padding: 9px 11px;
             border-bottom: 1px solid var(--border-color);
             cursor: pointer;
             display: flex;
@@ -174,7 +203,7 @@
         }
 
         .file-item:hover {
-            background-color: rgba(255, 255, 255, 0.03);
+            background-color: rgba(127, 127, 127, 0.08);
         }
 
         .file-item.active {
@@ -184,52 +213,65 @@
 
         .file-name {
             font-weight: 600;
-            font-size: 0.9rem;
+            font-size: 0.86rem;
             word-break: break-all;
         }
 
         .file-meta {
-            font-size: 0.75rem;
+            font-size: 0.72rem;
             color: var(--text-muted);
             display: flex;
             justify-content: space-between;
+            gap: 8px;
         }
 
-        /* 特殊子分类徽章（Azurpilot launcher/gui/alas等） */
-        .sub-badge {
-            font-size: 0.65rem;
-            padding: 1px 6px;
-            border-radius: 4px;
-            font-weight: bold;
-        }
-        .badge-launcher { background-color: rgba(210, 153, 34, 0.2); color: var(--warning-color); }
-        .badge-gui { background-color: rgba(88, 166, 255, 0.2); color: var(--accent-color); }
-        .badge-alas { background-color: rgba(46, 160, 67, 0.2); color: var(--success-color); }
-        .badge-sub { background-color: rgba(139, 148, 158, 0.2); color: var(--text-muted); }
-
-        content-area {
+        .content-area {
             flex: 1;
             display: flex;
             flex-direction: column;
             background-color: var(--bg-color);
             overflow: hidden;
+            min-width: 0;
         }
 
         .toolbar {
-            padding: 10px 20px;
+            padding: 8px 16px;
             background-color: var(--panel-bg);
             border-bottom: 1px solid var(--border-color);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
+            gap: 8px;
             flex-wrap: wrap;
+        }
+
+        .filter-bar {
+            padding: 8px 16px;
+            background-color: var(--panel-bg);
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .filter-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .divider {
+            width: 1px;
+            height: 20px;
+            background-color: var(--border-color);
         }
 
         .toolbar-left, .toolbar-right {
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 8px;
             flex-wrap: wrap;
         }
 
@@ -237,45 +279,101 @@
             background-color: var(--code-bg);
             border: 1px solid var(--border-color);
             color: var(--text-color);
-            padding: 6px 12px;
+            padding: 5px 10px;
             border-radius: 6px;
             cursor: pointer;
-            font-size: 0.85rem;
+            font-size: 0.8rem;
             font-weight: 500;
             display: inline-flex;
             align-items: center;
-            gap: 6px;
-            transition: background-color 0.15s;
+            gap: 5px;
+            text-decoration: none;
         }
 
         .btn:hover {
-            background-color: rgba(255, 255, 255, 0.05);
+            border-color: var(--accent-color);
         }
 
-        .btn.primary {
+        .btn.active {
             background-color: var(--accent-color);
-            color: #ffffff;
             border-color: var(--accent-color);
+            color: #ffffff;
             font-weight: 600;
         }
 
-        .btn.primary:hover {
-            opacity: 0.9;
+        .level-btn {
+            padding: 4px 9px;
+            border-radius: 14px;
+            font-size: 0.78rem;
+            cursor: pointer;
+            background-color: var(--code-bg);
+            border: 1px solid var(--border-color);
+            color: var(--text-color);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .level-btn:hover {
+            border-color: var(--accent-color);
+        }
+
+        .level-btn.active {
+            background-color: var(--accent-color);
+            border-color: var(--accent-color);
+            color: #ffffff;
+            font-weight: 600;
+        }
+
+        .level-btn.lvl-error.active {
+            background-color: var(--danger-color);
+            border-color: var(--danger-color);
+        }
+
+        .level-btn.lvl-warn.active {
+            background-color: var(--warning-color);
+            border-color: var(--warning-color);
+            color: #ffffff;
+        }
+
+        .level-count {
+            font-size: 0.7rem;
+            padding: 0 5px;
+            border-radius: 8px;
+            background: rgba(127, 127, 127, 0.2);
+            font-family: Consolas, Monaco, monospace;
+        }
+
+        .level-btn.active .level-count {
+            background: rgba(255, 255, 255, 0.25);
         }
 
         .toggle-switch {
-            display: flex;
+            display: inline-flex;
             align-items: center;
-            gap: 6px;
-            font-size: 0.85rem;
+            gap: 5px;
+            font-size: 0.8rem;
             cursor: pointer;
             user-select: none;
+            color: var(--text-color);
+        }
+
+        .time-input {
+            padding: 4px 7px !important;
+            font-size: 0.78rem !important;
+            width: 162px;
+        }
+
+        .search-input-inline {
+            padding: 5px 9px !important;
+            font-size: 0.8rem !important;
+            width: 190px;
         }
 
         .log-viewer-container {
             flex: 1;
             overflow: auto;
-            padding: 16px;
+            padding: 12px 16px;
             position: relative;
         }
 
@@ -283,41 +381,106 @@
             background-color: var(--code-bg);
             border: 1px solid var(--border-color);
             border-radius: 6px;
-            padding: 16px;
+            padding: 12px 14px;
             color: var(--text-color);
-            font-family: Fira Code, Consolas, Monaco, monospace;
-            line-height: 1.5;
+            font-family: "Fira Code", Consolas, Monaco, monospace;
+            line-height: 1.55;
             white-space: pre-wrap;
             word-break: break-all;
             min-height: 100%;
         }
 
-        /* 字体大小设定 */
-        pre.font-small { font-size: 0.75rem; }
-        pre.font-medium { font-size: 0.85rem; }
-        pre.font-large { font-size: 1.0rem; }
-        pre.font-xlarge { font-size: 1.2rem; }
+        pre.no-wrap {
+            white-space: pre;
+            word-break: normal;
+            overflow-x: auto;
+        }
 
-        /* 级别染色样式 */
-        .log-error { color: var(--danger-color); font-weight: bold; }
-        .log-warn { color: var(--warning-color); font-weight: bold; }
+        pre.font-small { font-size: 0.75rem; }
+        pre.font-medium { font-size: 0.84rem; }
+        pre.font-large { font-size: 0.98rem; }
+        pre.font-xlarge { font-size: 1.15rem; }
+
+        .log-line {
+            display: block;
+            padding: 0 4px;
+            border-radius: 3px;
+        }
+
+        .log-line:hover {
+            background-color: rgba(127, 127, 127, 0.08);
+        }
+
+        .line-num {
+            display: inline-block;
+            min-width: 44px;
+            padding-right: 10px;
+            margin-right: 8px;
+            text-align: right;
+            color: var(--text-muted);
+            opacity: 0.65;
+            user-select: none;
+            border-right: 1px solid var(--border-color);
+        }
+
+        .log-error { color: var(--danger-color); background-color: var(--danger-bg); }
+        .log-warn { color: var(--warning-color); background-color: var(--warning-bg); }
         .log-info { color: var(--success-color); }
         .log-debug { color: var(--text-muted); }
+
+        mark.search-hit {
+            background-color: var(--mark-bg);
+            color: inherit;
+            border-radius: 2px;
+            padding: 0 1px;
+        }
+
+        mark.search-hit.active-hit {
+            background-color: var(--mark-active-bg);
+            color: #000000;
+            font-weight: 700;
+        }
 
         .status-bar {
             background-color: var(--panel-bg);
             border-top: 1px solid var(--border-color);
-            padding: 6px 20px;
+            padding: 6px 16px;
             font-size: 0.75rem;
             color: var(--text-muted);
             display: flex;
             justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
         }
 
-        /* 手机端响应式适配媒体查询 (Media Queries) */
+        .toast-tip {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            background-color: var(--panel-bg);
+            color: var(--text-color);
+            border: 1px solid var(--accent-color);
+            padding: 8px 14px;
+            border-radius: 8px;
+            font-size: 0.82rem;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+            opacity: 0;
+            transform: translateY(12px);
+            pointer-events: none;
+            transition: opacity 0.2s, transform 0.2s;
+            z-index: 999;
+        }
+
+        .toast-tip.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
         @media screen and (max-width: 768px) {
             body {
-                height: 100vh;
+                height: auto;
+                min-height: 100vh;
                 overflow: auto;
             }
 
@@ -325,123 +488,52 @@
                 padding: 8px 12px;
                 flex-direction: column;
                 align-items: flex-start;
-                gap: 8px;
             }
 
-            header > div:last-child {
-                width: 100%;
-                justify-content: space-between;
-            }
-
-            .category-bar {
+            .folder-bar {
                 padding: 6px 12px;
-                gap: 6px;
                 overflow-x: auto;
-                white-space: nowrap;
                 flex-wrap: nowrap;
                 -webkit-overflow-scrolling: touch;
             }
 
-            .cat-btn {
-                padding: 3px 8px;
-                font-size: 0.75rem;
+            .folder-pill {
                 flex-shrink: 0;
             }
 
             .main-container {
                 flex-direction: column;
-                height: auto;
                 overflow: visible;
                 flex: none;
             }
 
             aside {
-                width: 100% !important;
-                max-height: 280px;
+                width: 100%;
+                max-height: 260px;
                 border-right: none;
                 border-bottom: 1px solid var(--border-color);
-                padding: 12px;
+                padding: 10px 12px;
             }
 
-            .file-list {
-                max-height: 140px;
+            .content-area {
+                height: 70vh;
+                min-height: 420px;
             }
 
-            content-area {
-                width: 100% !important;
-                height: 60vh;
-                min-height: 400px;
-                display: flex;
-                flex-direction: column;
-            }
-
-            .toolbar {
+            .toolbar, .filter-bar {
                 padding: 8px 12px;
-                gap: 8px;
             }
 
-            .toolbar-left, .toolbar-right {
-                gap: 6px;
-                width: 100%;
-                justify-content: space-between;
+            .time-input {
+                width: 145px;
             }
 
-            .log-viewer-container {
-                padding: 8px;
-                -webkit-overflow-scrolling: touch;
+            .search-input-inline {
+                width: 150px;
             }
 
-            pre {
-                padding: 10px;
-                font-size: 0.75rem;
-                white-space: pre-wrap;
-                word-break: break-all;
-            }
-        }
-
-        /* 横屏模式 (Landscape) 针对小屏手机的特殊优化 */
-        @media screen and (max-height: 500px) and (orientation: landscape) {
-            body {
-                height: 100vh;
-                overflow: auto;
-            }
-
-            header {
-                padding: 4px 12px;
-            }
-
-            header h1 {
-                font-size: 1rem;
-            }
-
-            .category-bar {
-                padding: 4px 12px;
-            }
-
-            .main-container {
-                flex-direction: row;
-                height: calc(100vh - 85px);
-            }
-
-            aside {
-                width: 280px !important;
-                max-height: none;
-                height: 100%;
-                border-right: 1px solid var(--border-color);
-                border-bottom: none;
-            }
-
-            .file-list {
-                flex: 1;
-                max-height: none;
-            }
-
-            content-area {
-                height: 100%;
-            }
-
-            .log-viewer-container {
-                height: calc(100vh - 160px);
+            .divider {
+                display: none;
             }
         }
     </style>
@@ -450,109 +542,159 @@
 
     <header>
         <div class="header-title">
-            <a href="/main/index.html" class="btn" style="text-decoration: none; padding: 4px 10px;">🏠 返回主页</a>
+            <a href="/main/index.html" class="btn">🏠 返回主页</a>
             <h1>PerseusLogViewer</h1>
-            <span class="badge" id="currentFolderTag">系统日志实时监控</span>
+            <span class="badge" id="currentFolderTag">加载中...</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end;">
-            <span id="currentFilePath" style="font-size: 0.85rem; color: var(--text-muted); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">请选择文件夹与日志文件</span>
-            <button class="btn" id="themeToggleBtn" title="切换夜间/日间模式">🌙 模式</button>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span id="currentFilePath" style="font-size: 0.82rem; color: var(--text-muted); max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">请选择日志文件夹与文件</span>
+            <button class="btn" id="themeToggleBtn" title="切换夜间/日间模式">🌙 夜间</button>
         </div>
     </header>
 
-    <!-- 要求的 category-bar 分类栏 -->
-    <div class="category-bar" id="categoryBar">
-        <span style="font-size: 0.85rem; color: var(--text-muted); font-weight: 600;">快捷分类：</span>
-        <button class="cat-btn active" data-category="all">全部文件夹</button>
-        <button class="cat-btn" data-category="yunzai">云崽日志 (Yunzai)</button>
-        <button class="cat-btn" data-category="perseus_logs">主服务日志 (Perseus)</button>
-        <button class="cat-btn" data-category="azurpilot">AzurPilot 日志</button>
-        <button class="cat-btn" data-category="qbot_log">机器人日志 (QBOTLOG)</button>
-        <button class="cat-btn" data-category="qbot_sdk">QBotSDK日志 (QBOTSDKLOG)</button>
+    <!-- 动态文件夹快捷栏（由 /logapi/folders 自动生成） -->
+    <div class="folder-bar" id="folderBar">
+        <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">日志目录：</span>
+        <span style="font-size: 0.8rem; color: var(--text-muted);">正在扫描预设目录...</span>
     </div>
 
     <div class="main-container">
-        <!-- 侧边栏：文件夹与文件选择 -->
+        <!-- 侧边栏：目录选择与文件列表 -->
         <aside>
             <div class="control-group">
-                <label for="folderSelect">选择日志文件夹</label>
+                <label for="folderSelect">当前日志目录</label>
                 <select id="folderSelect">
                     <option value="">加载中...</option>
                 </select>
             </div>
 
             <div class="control-group">
-                <label for="searchInput">过滤日志文件</label>
-                <input type="text" id="searchInput" placeholder="输入关键字过滤文件...">
+                <label for="fileSearchInput">过滤文件名</label>
+                <input type="text" id="fileSearchInput" placeholder="输入关键字筛选文件...">
             </div>
 
-            <div class="control-group" style="flex: 1; display: flex; flex-direction: column;">
-                <label>日志文件列表 (已过滤 .json)</label>
+            <div class="control-group" style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
+                <label id="fileListLabel">日志文件列表</label>
                 <div class="file-list" id="fileList">
-                    <div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.85rem;">
-                        请先选择上方文件夹
+                    <div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
+                        正在加载文件列表...
                     </div>
                 </div>
             </div>
         </aside>
 
-        <!-- 主内容区：日志内容与工具栏 -->
-        <content-area style="flex: 1; display: flex; flex-direction: column;">
+        <!-- 主内容区 -->
+        <div class="content-area">
+            <!-- 第一行工具栏：刷新、显示偏好与快捷操作 -->
             <div class="toolbar">
                 <div class="toolbar-left">
-                    <button class="btn" id="refreshBtn">🔄 手动刷新</button>
+                    <button class="btn" id="refreshBtn">🔄 刷新</button>
                     <label class="toggle-switch">
-                        <input type="checkbox" id="autoRefreshToggle" checked> 自动刷新 (3s)
+                        <input type="checkbox" id="autoRefreshToggle" checked> 自动刷新(3s)
                     </label>
                     <label class="toggle-switch">
-                        <input type="checkbox" id="autoScrollToggle" checked> 自动滚动到底部
+                        <input type="checkbox" id="autoScrollToggle" checked> 自动滚底
+                    </label>
+                    <label class="toggle-switch" title="过滤 GET/POST/HTTP 静态访问噪音">
+                        <input type="checkbox" id="filterHttpToggle" checked> 过滤HTTP
                     </label>
                 </div>
                 <div class="toolbar-right">
-                    <!-- 要求 3: 可选字体大小 -->
-                    <label for="fontSizeSelect">字体：</label>
-                    <select id="fontSizeSelect" style="padding: 4px 8px;">
-                        <option value="small">小</option>
-                        <option value="medium" selected>中</option>
-                        <option value="large">大</option>
+                    <label class="toggle-switch" title="高亮显示 ERROR / WARNING / INFO">
+                        <input type="checkbox" id="highlightToggle" checked> 染色
+                    </label>
+                    <label class="toggle-switch" title="显示原始文件行号">
+                        <input type="checkbox" id="lineNumberToggle" checked> 行号
+                    </label>
+                    <label class="toggle-switch" title="长行自动换行">
+                        <input type="checkbox" id="wrapToggle" checked> 换行
+                    </label>
+                    <label class="toggle-switch" title="是否保留行首时间戳">
+                        <input type="checkbox" id="timestampToggle" checked> 时间戳
+                    </label>
+                    <select id="fontSizeSelect" title="字体大小" style="padding: 4px 6px;">
+                        <option value="small">小字</option>
+                        <option value="medium" selected>中字</option>
+                        <option value="large">大字</option>
                         <option value="xlarge">特大</option>
                     </select>
-                    <label class="toggle-switch" title="是否保留行首的标准时间戳">
-                        <input type="checkbox" id="timestampToggle" checked> 保留时间戳
-                    </label>
-                    <!-- 新增：过滤 HTTP 访问/静态请求日志开关（默认勾选） -->
-                    <label class="toggle-switch" title="过滤掉类似 GET /... HTTP/1.1, 304 -, 静态文件访问等噪音日志">
-                        <input type="checkbox" id="filterHttpToggle" checked> 过滤HTTP/静态请求
-                    </label>
-                    <!-- 要求 4: 默认关闭日志染色 -->
-                    <label class="toggle-switch" title="高亮显示 ERROR / WARNING / INFO">
-                        <input type="checkbox" id="highlightToggle"> 日志染色
-                    </label>
-                    <label for="linesSelect">行数：</label>
-                    <select id="linesSelect" style="padding: 4px 8px;">
+                    <select id="linesSelect" title="最大显示行数" style="padding: 4px 6px;">
                         <option value="50">50行</option>
                         <option value="100" selected>100行</option>
                         <option value="300">300行</option>
                         <option value="1000">1000行</option>
                         <option value="0">全部</option>
                     </select>
-                    <button class="btn" id="scrollTopBtn">⬆ 顶部</button>
-                    <button class="btn" id="scrollBottomBtn">⬇ 底部</button>
+                    <button class="btn" id="copyLogBtn" title="复制当前显示的日志">📋 复制</button>
+                    <button class="btn" id="downloadLogBtn" title="下载原始日志文件">⬇️ 下载</button>
+                    <button class="btn" id="scrollTopBtn" title="滚动到顶部">⬆</button>
+                    <button class="btn" id="scrollBottomBtn" title="滚动到底部">⬇</button>
                 </div>
             </div>
 
+            <!-- 第二行筛选栏：日志级别、时间区间、内容搜索 -->
+            <div class="filter-bar">
+                <!-- 日志级别筛选 -->
+                <div class="filter-group" id="levelFilterGroup">
+                    <button class="level-btn active" data-level="all">全部</button>
+                    <button class="level-btn lvl-error" data-level="error">仅错误 <span class="level-count" id="errCountBadge">0</span></button>
+                    <button class="level-btn lvl-warn" data-level="warn_error">错误+警告 <span class="level-count" id="warnErrCountBadge">0</span></button>
+                    <button class="level-btn lvl-warn" data-level="warning">仅警告 <span class="level-count" id="warnCountBadge">0</span></button>
+                    <button class="level-btn" data-level="info">INFO</button>
+                    <button class="level-btn" data-level="debug">DEBUG</button>
+                </div>
+
+                <span class="divider"></span>
+
+                <!-- 时间查找 -->
+                <div class="filter-group">
+                    <select id="timePresetSelect" title="快捷时间范围" style="padding: 4px 7px; font-size: 0.78rem;">
+                        <option value="">全部时间</option>
+                        <option value="15m">最近 15 分钟</option>
+                        <option value="1h">最近 1 小时</option>
+                        <option value="6h">最近 6 小时</option>
+                        <option value="today">今天</option>
+                        <option value="custom">自定义区间</option>
+                    </select>
+                    <input type="datetime-local" id="startTimeInput" class="time-input" title="开始时间">
+                    <span style="font-size: 0.78rem; color: var(--text-muted);">至</span>
+                    <input type="datetime-local" id="endTimeInput" class="time-input" title="结束时间">
+                    <button class="btn" id="clearTimeBtn" title="清空时间筛选" style="padding: 4px 8px;">✕</button>
+                </div>
+
+                <span class="divider"></span>
+
+                <!-- 日志内容关键词/正则搜索 -->
+                <div class="filter-group">
+                    <input type="text" id="contentSearchInput" class="search-input-inline" placeholder="搜索日志内容 (回车查询)...">
+                    <label class="toggle-switch" title="启用正则表达式搜索">
+                        <input type="checkbox" id="regexToggle"> 正则
+                    </label>
+                    <label class="toggle-switch" title="区分大小写">
+                        <input type="checkbox" id="caseToggle"> Aa
+                    </label>
+                    <button class="btn" id="prevHitBtn" title="上一个匹配" style="padding: 4px 7px;">▲</button>
+                    <button class="btn" id="nextHitBtn" title="下一个匹配" style="padding: 4px 7px;">▼</button>
+                    <span id="searchHitInfo" style="font-size: 0.75rem; color: var(--text-muted);"></span>
+                </div>
+            </div>
+
+            <!-- 日志内容展示区 -->
             <div class="log-viewer-container" id="logContainer">
                 <pre id="logContent" class="font-medium">请在左侧选择需要查看的日志文件...</pre>
             </div>
 
+            <!-- 底部状态栏 -->
             <div class="status-bar">
                 <span id="fileStatusInfo">就绪</span>
+                <span id="filterSummaryInfo"></span>
                 <span id="updateTimeInfo">最后更新：-</span>
             </div>
-        </content-area>
+        </div>
     </div>
 
-    <!-- 要求 1: 独立引入 log.js -->
+    <div class="toast-tip" id="toastTip">提示</div>
+
     <script src="/main/log.js"></script>
 </body>
 </html>
