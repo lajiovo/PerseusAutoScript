@@ -21,7 +21,6 @@ from zBPLoader import is_bp_enabled
 from zBarkCustom import PerseusNotifyMsg, PerseusErrorMsg,PerseusWarningMsg
 import zMusicDL
 from zFfmpeg import process_audio as ffmrun
-import zCpolar
 from zLK import crawl_lightnovel_to_epub
 from zConfig import get_config
 import zPlaywrightNew
@@ -168,6 +167,22 @@ if is_bp_enabled("clip_bp"):
     except Exception as e:
         logger.error("加载 Blueprint [clip_bp] 失败: {}", e)
 
+if is_bp_enabled("cp_bp"):
+    try:
+        from zCpApi import cp_bp
+        app.register_blueprint(cp_bp)
+        logger.success("成功加载并注册 Blueprint: cp_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [cp_bp] 失败: {}", e)
+
+if is_bp_enabled("pushlog_bp"):
+    try:
+        from zPushLogApi import pushlog_bp
+        app.register_blueprint(pushlog_bp)
+        logger.success("成功加载并注册 Blueprint: pushlog_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [pushlog_bp] 失败: {}", e)
+
 # 监听端口
 LISTEN_PORT = get_config("pushserver.listen_port", default=25566)
 
@@ -187,16 +202,9 @@ current_task = {
 }
 task_lock = threading.Lock()
 
-# 定义全局变量存储定时器与端口转发 Server 任务
-auto_stop_timer = None
-timer_lock = threading.Lock()
-forwarding_servers = []  # 存储端口转发服务器实例
-
 # 假设 webassets 文件夹与当前脚本文件在同一目录下
 BASE_DIR = PROJECT_ROOT
 WEBASSETS_DIR = os.path.join(BASE_DIR, "webassets")
-
-cpurls = []
 
 # 目标转发的基础地址
 TARGET_BASE_URL = "http://127.0.0.1:25567/bot"
@@ -210,140 +218,6 @@ def parse_bool(val):
     if isinstance(val, str):
         return val.lower() in ("true", "1", "yes")
     return bool(val)
-
-def auto_stop_task():
-    """后台延时执行的关闭函数"""
-    global auto_stop_timer
-    try:
-        print("⏰ 30分钟倒计时已到，正在自动停止 Cpolar 隧道及端口转发...")
-        stop_port_forwarding()  # 停止端口转发
-        zCpolar.stop_cpolar_tunnel()
-        msg = "Cpolar 隧道及端口转发已在运行 30 分钟后自动停止"
-        PerseusNotifyMsg(msg, "")
-    except Exception as e:
-        print(f"❌ Cpolar 自动停止异常: {e}")
-        PerseusErrorMsg("Cpolar 自动停止异常", str(e))
-    finally:
-        with timer_lock:
-            auto_stop_timer = None
-
-def cancel_existing_timer():
-    """取消已存在的定时器"""
-    global auto_stop_timer
-    with timer_lock:
-        if auto_stop_timer is not None:
-            auto_stop_timer.cancel()
-            auto_stop_timer = None
-
-# ==================== 端口转发的核心逻辑 ====================
-
-async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-    """处理传入的 HTTP 连接，根据路径前缀路由分发至对应本地端口"""
-    try:
-        # 读取 HTTP 请求头（最多 8KB）
-        header_data = await reader.read(8192)
-        if not header_data:
-            writer.close()
-            await writer.wait_closed()
-            return
-
-        request_str = header_data.decode('utf-8', errors='ignore')
-        first_line = request_str.split('\r\n')[0] if '\r\n' in request_str else ""
-        parts = first_line.split(' ')
-
-        if len(parts) < 2:
-            writer.close()
-            await writer.wait_closed()
-            return
-
-        path = parts[1]
-
-        # 2. 规则 2: 根据路径判断转发目标端口
-        if path == "/main" or path.startswith("/main/"):
-            target_port = 25566
-        elif path == "/bot" or path.startswith("/bot/"):
-            # target_port = 25567
-            target_port = 25566
-        else:
-            target_port = 22267
-
-        # 3. 建立与本地目标端口的连接并直接透传数据
-        target_reader, target_writer = await asyncio.open_connection('127.0.0.1', target_port)
-        
-        # 将原始 Header 直接发给目标服务器
-        target_writer.write(header_data)
-        await target_writer.drain()
-
-        # 建立双向流量透传管线
-        async def pipe(src_reader, dst_writer):
-            try:
-                while True:
-                    data = await src_reader.read(4096)
-                    if not data:
-                        break
-                    dst_writer.write(data)
-                    await dst_writer.drain()
-            except Exception:
-                pass
-            finally:
-                try:
-                    dst_writer.close()
-                    await dst_writer.wait_closed()
-                except Exception:
-                    pass
-
-        await asyncio.gather(
-            pipe(reader, target_writer),
-            pipe(target_reader, writer),
-            return_exceptions=True
-        )
-
-    except Exception:
-        pass
-    finally:
-        try:
-            writer.close()
-            await writer.wait_closed()
-        except Exception:
-            pass
-
-
-def start_port_forwarding(port=25568):
-    """在后台独立线程中启动 25568 监听任务"""
-    stop_port_forwarding()  # 启动前先确保旧的已关闭
-
-    def run_loop():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        
-        async def main():
-            server = await asyncio.start_server(handle_client, '0.0.0.0', port)
-            forwarding_servers.append((server, loop))
-            async with server:
-                await server.serve_forever()
-
-        try:
-            loop.run_until_complete(main())
-        except asyncio.CancelledError:
-            pass
-        finally:
-            loop.close()
-
-    t = threading.Thread(target=run_loop, daemon=True)
-    t.start()
-    print(f"🚀 端口转发服务已在 0.0.0.0:{port} 启动")
-
-def stop_port_forwarding():
-    """停止并关闭端口转发服务器"""
-    global forwarding_servers
-    for server, loop in forwarding_servers:
-        try:
-            server.close()
-            loop.call_soon_threadsafe(loop.stop)
-        except Exception as e:
-            print(f"关闭端口转发服务出错: {e}")
-    forwarding_servers.clear()
-    print("🛑 端口转发服务已关闭")
 
 
 def is_admin():
@@ -652,116 +526,6 @@ def format_response(result_data, status_code=200):
         body = str(result_data)
     return body, status_code, {"Content-Type": "application/json"}
 
-# ==================== Push 日志缓存（三级 + 自动轮转） ====================
-
-PUSHLOG_LEVELS = ("notify", "warning", "error")
-PUSHLOG_MAX_RECORDS = 100
-PUSHLOG_DIR = os.path.join(BASE_DIR, "servercache", "pushlog")
-pushlog_lock = threading.Lock()
-
-
-def collect_request_dict():
-    msg_dict = {}
-    msg_dict.update(request.args.to_dict())
-    msg_dict.update(request.form.to_dict())
-    if request.is_json:
-        json_data = request.get_json(silent=True)
-        if json_data and isinstance(json_data, dict):
-            msg_dict.update(json_data)
-    return msg_dict
-
-
-def _normalize_pushlog_level(level):
-    if not level:
-        return None
-    name = str(level).strip().lower()
-    aliases = {"notice": "notify", "warn": "warning", "err": "error"}
-    name = aliases.get(name, name)
-    return name if name in PUSHLOG_LEVELS else None
-
-
-def _pushlog_file(level):
-    return os.path.join(PUSHLOG_DIR, level, "records.json")
-
-
-def _read_pushlog(level):
-    path = _pushlog_file(level)
-    if not os.path.exists(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _write_pushlog(level, records):
-    folder = os.path.join(PUSHLOG_DIR, level)
-    os.makedirs(folder, exist_ok=True)
-    path = _pushlog_file(level)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(records, f, ensure_ascii=False, indent=2)
-
-
-def append_pushlog(level, title, markdown, extra=None):
-    """追加一条推送记录并按上限自动轮转（丢弃最旧记录）。"""
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    entry = {
-        "time": now,
-        "title": title or "",
-        "markdown": markdown or "",
-        "content": markdown or "",
-    }
-    if isinstance(extra, dict):
-        for k, v in extra.items():
-            if k not in entry:
-                entry[k] = v
-
-    with pushlog_lock:
-        records = _read_pushlog(level)
-        records.append(entry)
-        if len(records) > PUSHLOG_MAX_RECORDS:
-            records = records[-PUSHLOG_MAX_RECORDS:]
-        _write_pushlog(level, records)
-        total = len(records)
-    return entry, total
-
-
-def slice_pushlog(level, start_idx, end_idx):
-    """按从新到旧的 1-based 区间读取记录。"""
-    with pushlog_lock:
-        records = list(_read_pushlog(level))
-    newest_first = list(reversed(records))
-    total = len(newest_first)
-    if total == 0:
-        return [], 0, start_idx, end_idx
-    if start_idx < 1:
-        start_idx = 1
-    if end_idx < start_idx:
-        end_idx = start_idx
-    if start_idx > total:
-        return [], total, start_idx, end_idx
-    if end_idx > total:
-        end_idx = total
-    return newest_first[start_idx - 1 : end_idx], total, start_idx, end_idx
-
-
-def parse_pushlog_span(span):
-    """解析 xx 或 xx-xx 区间。"""
-    text = str(span or "").strip()
-    if not text:
-        return 1, 1
-    if "-" in text:
-        left, right = text.split("-", 1)
-        if left.strip().isdigit() and right.strip().isdigit():
-            return int(left.strip()), int(right.strip())
-        return None, None
-    if text.isdigit():
-        n = int(text)
-        return n, n
-    return None, None
-
 # 为/ping和/status而生的函数
 def get_status_response(stats=None, bot_stats=None):
     # 获取 QBot 停止状态
@@ -1042,67 +806,6 @@ def handle_restart():
 
 # ==================== Web 帮助与运行路由 ====================
 
-@app.route("/pushlog/add", methods=["GET", "POST"])
-def handle_pushlog_add():
-    """接收推送记录并按 notify/warning/error 三级写入 servercache/pushlog。"""
-    req_data = collect_request_dict()
-    level = _normalize_pushlog_level(req_data.get("level") or req_data.get("type") or "notify")
-    if not level:
-        return format_response({"status": "error", "message": "level 必须为 notify/warning/error"}, 400)
-
-    title = req_data.get("title", "")
-    markdown = req_data.get("markdown") or req_data.get("msg") or req_data.get("content") or req_data.get("body") or ""
-    extra = {k: v for k, v in req_data.items() if k not in ("level", "type", "title", "markdown", "msg", "content", "body")}
-    entry, total = append_pushlog(level, str(title), str(markdown), extra)
-    return format_response({
-        "status": "ok",
-        "message": "pushlog 已写入",
-        "level": level,
-        "total": total,
-        "data": entry,
-    }, 200)
-
-
-@app.route("/pushlog/get/<level>/<span>", methods=["GET", "POST"])
-def handle_pushlog_get(level, span):
-    """读取记录：/pushlog/get/<notify,warning,error>/xx-xx （从新到旧，1-based）。"""
-    norm_level = _normalize_pushlog_level(level)
-    if not norm_level:
-        return format_response({"status": "error", "message": "level 必须为 notify/warning/error"}, 400)
-
-    start_idx, end_idx = parse_pushlog_span(span)
-    if start_idx is None:
-        return format_response({"status": "error", "message": "区间格式无效，应为 xx 或 xx-xx"}, 400)
-
-    items, total, start_idx, end_idx = slice_pushlog(norm_level, start_idx, end_idx)
-    if total == 0:
-        return format_response({
-            "status": "ok",
-            "level": norm_level,
-            "total": 0,
-            "start": start_idx,
-            "end": end_idx,
-            "data": [],
-            "message": "暂无记录",
-        }, 200)
-    if start_idx > total:
-        return format_response({
-            "status": "error",
-            "level": norm_level,
-            "total": total,
-            "message": f"序号超出范围 (共 {total} 条)",
-        }, 400)
-
-    return format_response({
-        "status": "ok",
-        "level": norm_level,
-        "total": total,
-        "start": start_idx,
-        "end": end_idx,
-        "data": items,
-    }, 200)
-
-
 @app.route("/ping", methods=["GET", "POST"])
 @app.route("/main/ping", methods=["GET", "POST"])
 def handle_ping():
@@ -1237,77 +940,6 @@ def handle_music_stop():
             "status": "error",
             "message": f"MusicDL 终止失败: {str(e)}"
         }, 500)
-
-# ==================== 新增：Cpolar 控制路由 ====================
-
-@app.route("/cp/start", methods=["GET", "POST"])
-def handle_cp_start():
-    """接收 /cp/start 请求：启动隧道、开启端口转发并等待公网地址上线，设置 30 分钟自动关闭"""
-    global auto_stop_timer ,cpurls
-    try:
-        # 1. 启动本地 25568 端口转发路由任务
-        start_port_forwarding(port=25568)
-
-        # 2. 使用 asyncio.run 驱动异步独立函数
-        urls = zCpolar.start_cpolar_tunnel(port=25568)
-        if urls != []:
-            
-            cpurls = urls
-            # 先取消之前的定时器
-            cancel_existing_timer()
-            
-            # 设置 30 分钟 (1800 秒) 自动停止定时器
-            with timer_lock:
-                auto_stop_timer = threading.Timer(1800, auto_stop_task)
-                auto_stop_timer.daemon = True
-                auto_stop_timer.start()
-
-            msg = f"Cpolar 隧道启动成功，当前公网地址: {urls} (将在 30 分钟后自动关闭)"
-            PerseusNotifyMsg(msg, "")
-            PerseusNotifyMsg(f"\n Alas:\n {urls[0]} \n Bot \n{urls[0]+"/assets/index.html"}","")
-            return format_response({"status": "ok", "message": msg, "urls": urls}, 200)
-        else:
-            stop_port_forwarding()  # 启动失败时回滚端口转发
-            PerseusWarningMsg(str({"status": "error", "message": "Cpolar 隧道启动失败或未响应"}),"")
-            return format_response({"status": "error", "message": "Cpolar 隧道启动失败或未响应"}, 500)
-    except Exception as e:
-        stop_port_forwarding()  # 发生异常时回滚端口转发
-        print(f"❌ Cpolar 启动异常: {e}")
-        PerseusErrorMsg("Cpolar 启动异常", str(e))
-        return format_response({"status": "error", "message": f"Cpolar 启动失败: {str(e)}"}, 500)
-
-@app.route("/cp/stop", methods=["GET", "POST"])
-def handle_cp_stop():
-    """接收 /cp/stop 请求：停止隧道并结束端口转发任务"""
-    try:
-        # 1. 取消倒计时定时器
-        cancel_existing_timer()
-
-        # 2. 关闭端口转发任务
-        stop_port_forwarding()
-
-        # 3. 关闭 Cpolar 隧道
-        zCpolar.stop_cpolar_tunnel()
-        msg = "Cpolar 隧道及端口转发已成功停止"
-        PerseusNotifyMsg(msg, "")
-        return format_response({"status": "ok", "message": msg}, 200)
-    except Exception as e:
-        print(f"❌ Cpolar 停止异常: {e}")
-        PerseusErrorMsg("Cpolar 停止异常", str(e))
-        return format_response({"status": "error", "message": f"Cpolar 停止失败: {str(e)}"}, 500)
-
-@app.route("/cp/get", methods=["GET", "POST"])
-def handle_cp_get():
-    """接收 /cp/get 请求：单纯查询当前公网地址"""
-    try:
-        global cpurls
-        urls = cpurls
-        PerseusNotifyMsg(f"\n Alas:\n {urls[0]} \n Bot \n{urls[0]+"/assets/index.html"}","")
-        return format_response({"status": "ok", "urls": f"\n Alas:\n {urls[0]} \n Bot \n{urls[0]+"/assets/index.html"}"}, 200)
-    except Exception as e:
-        print(f"❌ Cpolar 地址获取异常: {e}")
-        return format_response({"status": "error", "message": f"获取公网地址失败: {str(e)}"}, 500)
-
 
 # 太好了，是LK，我们没救了
 # 支持缺省参数的路由配置
