@@ -1180,3 +1180,224 @@ async function mergeDefaultCustomIndex() {
         showToast('增量读取请求失败，请检查后端服务');
     }
 }
+
+// --- 8. Latest Error Messages Widget (with Mark as Read) ---
+let latestErrorRecords = [];
+let latestErrorUnreadCount = 0;
+let showReadErrors = false;
+let errorPanelExpanded = false;
+let errorPanelUserToggled = false;
+
+function stripMarkdownPreview(text) {
+    if (!text) return '';
+    return String(text)
+        .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ''))
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^#+\s*/gm, '')
+        .trim();
+}
+
+function updateErrorPanelVisibility() {
+    const body = document.getElementById('latestErrorsBody');
+    const icon = document.getElementById('toggleErrorsPanelIcon');
+    if (body) {
+        body.classList.toggle('hidden', !errorPanelExpanded);
+    }
+    if (icon) {
+        icon.className = errorPanelExpanded
+            ? 'fa-solid fa-chevron-up text-[10px]'
+            : 'fa-solid fa-chevron-down text-[10px]';
+    }
+}
+
+function toggleLatestErrorsPanel(forceExpand = false) {
+    errorPanelUserToggled = true;
+    errorPanelExpanded = forceExpand ? true : !errorPanelExpanded;
+    updateErrorPanelVisibility();
+    if (forceExpand) {
+        const panel = document.getElementById('latestErrorsPanel');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+}
+
+function toggleShowReadErrors() {
+    showReadErrors = !showReadErrors;
+    const btn = document.getElementById('toggleShowReadErrorsBtn');
+    if (btn) {
+        btn.textContent = showReadErrors ? '显示全部' : '仅看未读';
+    }
+    if (!errorPanelExpanded) {
+        errorPanelExpanded = true;
+        errorPanelUserToggled = true;
+        updateErrorPanelVisibility();
+    }
+    renderLatestErrors();
+}
+
+function renderLatestErrors() {
+    const badge = document.getElementById('errorUnreadBadge');
+    const bellIcon = document.getElementById('errorBellIcon');
+    const statusBadge = document.getElementById('errorPanelStatusBadge');
+    const iconWrap = document.getElementById('errorPanelIconWrap');
+    const panel = document.getElementById('latestErrorsPanel');
+    const markAllBtn = document.getElementById('markAllErrorsReadBtn');
+    const body = document.getElementById('latestErrorsBody');
+
+    const unread = latestErrorUnreadCount;
+
+    if (badge) {
+        if (unread > 0) {
+            badge.textContent = unread > 99 ? '99+' : String(unread);
+            badge.classList.remove('hidden');
+        } else {
+            badge.classList.add('hidden');
+        }
+    }
+
+    if (bellIcon) {
+        bellIcon.className = unread > 0
+            ? 'fa-solid fa-bell text-rose-500 text-xs animate-pulse'
+            : 'fa-solid fa-bell text-slate-500 dark:text-slate-300 text-xs';
+    }
+
+    if (statusBadge) {
+        if (unread > 0) {
+            statusBadge.textContent = `${unread} 条未读错误`;
+            statusBadge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/30';
+        } else {
+            statusBadge.textContent = `暂无未读 (共 ${latestErrorRecords.length} 条近期记录)`;
+            statusBadge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20';
+        }
+    }
+
+    if (iconWrap) {
+        iconWrap.className = unread > 0
+            ? 'w-7 h-7 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center text-xs flex-shrink-0'
+            : 'w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center text-xs flex-shrink-0';
+    }
+
+    if (panel) {
+        panel.classList.toggle('border-rose-500/40', unread > 0);
+        panel.classList.toggle('border-slate-200/70', unread === 0);
+        panel.classList.toggle('dark:border-slate-800/80', unread === 0);
+    }
+
+    if (markAllBtn) {
+        markAllBtn.classList.toggle('hidden', unread === 0);
+    }
+
+    if (!errorPanelUserToggled) {
+        errorPanelExpanded = unread > 0;
+    }
+    updateErrorPanelVisibility();
+
+    if (!body) return;
+
+    const visibleList = showReadErrors
+        ? latestErrorRecords
+        : latestErrorRecords.filter((item) => !item.read);
+
+    if (visibleList.length === 0) {
+        body.innerHTML = showReadErrors
+            ? '<div class="text-xs text-slate-400 text-center py-4">暂无错误消息记录</div>'
+            : '<div class="text-xs text-emerald-600 dark:text-emerald-400 text-center py-4"><i class="fa-solid fa-circle-check mr-1"></i>所有错误消息均已阅读</div>';
+        return;
+    }
+
+    body.innerHTML = visibleList.map((item) => {
+        const isRead = Boolean(item.read);
+        const rawTitle = (item.title || '未命名错误').replace(/^ERROR:\s*/i, '').trim() || '系统错误';
+        const preview = stripMarkdownPreview(item.content || item.markdown || '');
+        const safeId = escapeHtml(item.id || '');
+        return `
+            <div class="rounded-xl p-3 border transition-all ${isRead
+                ? 'bg-slate-100/50 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800/70 opacity-70'
+                : 'bg-rose-500/5 dark:bg-rose-950/25 border-rose-500/25'}">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span class="w-2 h-2 rounded-full flex-shrink-0 ${isRead ? 'bg-slate-400' : 'bg-rose-500 animate-pulse'}"></span>
+                            <span class="font-semibold text-xs text-slate-800 dark:text-slate-100 break-all">${escapeHtml(rawTitle)}</span>
+                            <span class="text-[10px] font-mono text-slate-400">${escapeHtml(item.time || '')}</span>
+                        </div>
+                        ${preview ? `<pre class="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all font-sans max-h-28 overflow-y-auto custom-scrollbar">${escapeHtml(preview)}</pre>` : ''}
+                    </div>
+                    <button type="button" onclick="markSingleErrorRead('${safeId}', ${isRead ? 'false' : 'true'})"
+                        class="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${isRead
+                            ? 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-indigo-500'
+                            : 'bg-rose-500 hover:bg-rose-600 text-white shadow-sm'}">
+                        <i class="fa-solid ${isRead ? 'fa-rotate-left' : 'fa-check'} text-[10px]"></i>
+                        ${isRead ? '标为未读' : '已读'}
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+async function loadLatestErrors(manual = false) {
+    try {
+        const res = await fetch('/pushlog/get/error/1-15', { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json && json.status === 'ok') {
+            latestErrorRecords = Array.isArray(json.data) ? json.data : [];
+            latestErrorUnreadCount = typeof json.unread_count === 'number'
+                ? json.unread_count
+                : latestErrorRecords.filter((i) => !i.read).length;
+            renderLatestErrors();
+            if (manual) showToast('已刷新最新错误消息');
+        }
+    } catch (e) {
+        console.error('获取最新错误消息失败:', e);
+    }
+}
+
+async function markSingleErrorRead(id, readFlag = true) {
+    if (!id) return;
+    try {
+        const res = await fetch('/pushlog/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ level: 'error', id, read: readFlag })
+        });
+        const json = await res.json();
+        if (res.ok && json.status === 'ok') {
+            latestErrorRecords = latestErrorRecords.map((item) =>
+                item.id === id ? { ...item, read: readFlag } : item
+            );
+            latestErrorUnreadCount = typeof json.unread_count === 'number'
+                ? json.unread_count
+                : latestErrorRecords.filter((i) => !i.read).length;
+            renderLatestErrors();
+            showToast(readFlag ? '已标记为已读' : '已恢复为未读');
+        }
+    } catch (e) {
+        console.error('更新错误消息已读状态失败:', e);
+        showToast('更新已读状态失败');
+    }
+}
+
+async function markAllErrorsRead() {
+    try {
+        const res = await fetch('/pushlog/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ level: 'error', all: true, read: true })
+        });
+        const json = await res.json();
+        if (res.ok && json.status === 'ok') {
+            latestErrorRecords = latestErrorRecords.map((item) => ({ ...item, read: true }));
+            latestErrorUnreadCount = 0;
+            renderLatestErrors();
+            showToast('已将全部错误消息标为已读');
+        }
+    } catch (e) {
+        console.error('全部标为已读失败:', e);
+        showToast('操作失败，请稍后重试');
+    }
+}
+
+loadLatestErrors(false);
+setInterval(() => loadLatestErrors(false), 15000);

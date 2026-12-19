@@ -74,6 +74,13 @@
                     <span id="clockText" class="tabular-nums">00:00:00</span>
                 </div>
 
+                <!-- Latest Error Alerts Bell -->
+                <button id="errorBellBtn" onclick="toggleLatestErrorsPanel(true)" class="relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-200/60 dark:bg-slate-800/70 hover:bg-rose-500/15 text-slate-700 dark:text-slate-200 border border-slate-300/50 dark:border-slate-700/60 transition-all" title="查看最新错误消息">
+                    <i id="errorBellIcon" class="fa-solid fa-bell text-slate-500 dark:text-slate-300 text-xs"></i>
+                    <span class="hidden sm:inline">错误消息</span>
+                    <span id="errorUnreadBadge" class="hidden min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center shadow-sm shadow-rose-500/40">0</span>
+                </button>
+
                 <!-- New Tab Toggle Switcher -->
                 <button id="targetToggleBtn" onclick="toggleNewTabMode()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-200/60 dark:bg-slate-800/70 hover:bg-slate-300/70 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition-all border border-slate-300/50 dark:border-slate-700/60" title="点击切换是否在新标签页中打开链接">
                     <i id="targetToggleIcon" class="fa-solid fa-arrow-right-to-bracket text-slate-400"></i>
@@ -136,6 +143,41 @@
 
         <!-- Main Content Area -->
         <main class="flex-1 min-w-0 px-4 lg:px-8 py-6 space-y-6">
+
+        <!-- Latest Error Alerts Panel -->
+        <section id="latestErrorsPanel" class="glass-panel rounded-2xl border border-slate-200/70 dark:border-slate-800/80 overflow-hidden transition-all">
+            <div class="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-100/40 dark:bg-slate-900/40">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div id="errorPanelIconWrap" class="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center text-xs flex-shrink-0">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                    </div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h2 class="font-bold text-xs sm:text-sm text-slate-800 dark:text-slate-100">最新错误消息</h2>
+                        <span id="errorPanelStatusBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">检查中...</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <button id="toggleShowReadErrorsBtn" onclick="toggleShowReadErrors()" class="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-slate-700 transition-colors">
+                        仅看未读
+                    </button>
+                    <button id="markAllErrorsReadBtn" onclick="markAllErrorsRead()" class="hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/25 transition-colors">
+                        <i class="fa-solid fa-check-double text-[10px]"></i> 全部已读
+                    </button>
+                    <button onclick="loadLatestErrors(true)" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-indigo-500 transition-colors" title="刷新错误消息">
+                        <i class="fa-solid fa-rotate"></i>
+                    </button>
+                    <a href="/main/log.html?level=error" class="service-link inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 transition-colors">
+                        <i class="fa-solid fa-file-lines text-[10px]"></i> 日志中心
+                    </a>
+                    <button id="toggleErrorsPanelBtn" onclick="toggleLatestErrorsPanel()" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-slate-700 transition-colors" title="展开/收起">
+                        <i id="toggleErrorsPanelIcon" class="fa-solid fa-chevron-down text-[10px]"></i>
+                    </button>
+                </div>
+            </div>
+            <div id="latestErrorsBody" class="hidden border-t border-slate-200/60 dark:border-slate-800/80 p-3 space-y-2 max-h-80 overflow-y-auto custom-scrollbar">
+                <div class="text-xs text-slate-400 text-center py-4">正在加载最新错误消息...</div>
+            </div>
+        </section>
 
         <!-- Category Tabs (Dynamically Loaded from index.json) -->
         <div class="flex justify-center border-b border-slate-200 dark:border-slate-800 pb-2">
