@@ -3,83 +3,232 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>云端剪切板 - Perseus</title>
+  <title>云端剪切板 &amp; 文件中心 - Perseus</title>
   <link rel="icon" href="/main/favicon4-128.ico" type="image/x-icon">
   <link rel="stylesheet" href="dash.css">
   <link rel="stylesheet" href="clipboard.css">
 </head>
 <body>
 
-<div class="container">
-  <header>
-    <h1>📋 云端剪切板 & 文件中心</h1>
-    <div style="display: flex; gap: 10px;">
-        <button class="btn-warning" style="flex: none; min-width: auto; padding: 6px 14px;" onclick="fetchData()">🔄 刷新</button>
-        <button class="btn-primary" style="flex: none; min-width: auto; padding: 6px 14px;" onclick="location.href='/main/index.html'">🏠 菜单</button>
+<div class="container clip-container">
+  <!-- 顶部导航栏 -->
+  <header class="clip-header">
+    <div class="clip-title-wrap">
+      <h1>📋 云端剪切板 &amp; 文件中心</h1>
+      <div id="globalStats" class="stats-pill">加载中...</div>
+    </div>
+    <div class="clip-header-actions">
+      <label class="auto-sync-toggle" title="每 10 秒自动刷新（编辑文本时自动暂停）">
+        <input type="checkbox" id="autoSyncToggle">
+        <span>自动同步</span>
+      </label>
+      <button type="button" class="btn-tool btn-warning" id="btnRefresh">🔄 刷新</button>
+      <button type="button" class="btn-tool btn-primary" id="btnHome">🏠 菜单</button>
     </div>
   </header>
 
-  <div class="clipboard-grid">
-    <!-- 第一列：文本内容与历史 -->
-    <div class="col">
-      <div class="card">
+  <!-- 主双栏工作区 -->
+  <div class="clipboard-workspace">
+    <!-- 左列：云端文本剪切板 + 历史记录 -->
+    <div class="col col-left">
+      <div class="card editor-card">
         <div class="card-header">
-          <div class="card-title">文本内容</div>
+          <div class="card-title-group">
+            <span class="card-title">📝 云端文本</span>
+            <span id="dirtyBadge" class="badge badge-warn hidden">未保存</span>
+          </div>
           <div class="card-actions">
-            <button class="btn-mini btn-danger" onclick="clearText()">清空</button>
+            <button type="button" class="btn-mini btn-ghost host-sync-btn hidden" id="btnHostRead" title="读取服务端本机系统剪切板">📥 读本机</button>
+            <button type="button" class="btn-mini btn-ghost host-sync-btn hidden" id="btnHostWrite" title="将当前文本写入服务端本机系统剪切板">📤 推本机</button>
+            <button type="button" class="btn-mini btn-danger" id="btnClearText">清空</button>
           </div>
         </div>
-        <textarea id="textClipboard" placeholder="在此输入内容或直接粘贴(Ctrl+V)..."></textarea>
-        <div class="btn-group">
-          <button class="btn-success" onclick="saveText()">💾 保存</button>
-          <button class="btn-accent" onclick="copyText()">📄 复制</button>
-          <button class="btn-primary" onclick="pasteFromClipboard()">📥 粘贴上传</button>
+
+        <div class="editor-toolbar">
+          <span id="textMetrics" class="metrics-text">0 字符 · 0 行 · 0 B</span>
+          <div class="editor-tools">
+            <button type="button" class="btn-chip" id="btnToggleMono" title="切换等宽代码字体">等宽</button>
+            <button type="button" class="btn-chip active" id="btnToggleWrap" title="切换自动换行">换行</button>
+            <button type="button" class="btn-chip" id="btnFormatJson" title="格式化或压缩 JSON">JSON</button>
+            <button type="button" class="btn-chip" id="btnSaveAsFile" title="将当前文本另存为文件">存为文件</button>
+          </div>
+        </div>
+
+        <textarea id="textClipboard" placeholder="在此输入文本，支持 Ctrl+S 快速保存，或直接 Ctrl+V 粘贴图片/文件上传..."></textarea>
+
+        <div class="btn-group editor-actions">
+          <button type="button" class="btn-success" id="btnSaveText">💾 保存 (Ctrl+S)</button>
+          <button type="button" class="btn-accent" id="btnCopyText">📄 复制文本</button>
+          <button type="button" class="btn-primary" id="btnPasteClipboard">📥 粘贴剪切板</button>
         </div>
       </div>
 
       <div class="card history-card">
         <div class="card-header">
-          <div class="card-title">历史记录</div>
+          <div class="card-title-group">
+            <span class="card-title">🕒 文本历史</span>
+            <span id="historyCountBadge" class="badge">0</span>
+          </div>
           <div class="card-actions">
-            <button class="btn-mini btn-danger" onclick="clearHistory()">清空历史</button>
+            <button type="button" class="btn-mini btn-ghost" id="btnClearUnpinned" title="仅清空未置顶的历史记录">清未置顶</button>
+            <button type="button" class="btn-mini btn-danger" id="btnClearHistory">全部清空</button>
           </div>
         </div>
+
+        <div class="history-filter-bar">
+          <input type="text" id="historySearch" placeholder="搜索历史内容或标签...">
+          <button type="button" class="btn-chip" id="btnPinnedOnly" title="仅显示置顶项">📌 仅置顶</button>
+        </div>
+
         <div id="textHistory" class="history-list">
-          <div class="loading">加载中...</div>
+          <div class="empty-state">加载中...</div>
         </div>
       </div>
     </div>
 
-    <!-- 第二列：图片画廊与文件中心 -->
-    <div class="col">
-      <div class="card">
-        <div class="card-title">上传与同步 (支持拖拽/粘贴)</div>
+    <!-- 右列：上传中心 + 高级文件与图片管理 -->
+    <div class="col col-right">
+      <div class="card upload-card">
         <div class="upload-area" id="uploadArea">
-          <p>点击/拖拽/Ctrl+V 粘贴图片或文件</p>
-          <input type="file" id="fileInput" multiple style="display: none;">
+          <div class="upload-icon">☁️</div>
+          <div class="upload-main-text">点击选择文件、拖拽到页面任意位置，或直接 Ctrl+V 粘贴</div>
+          <div class="upload-sub-text" id="uploadHint">支持多文件同时上传至当前目录</div>
+          <input type="file" id="fileInput" multiple hidden>
         </div>
-        <div id="uploadStatus" class="status-text"></div>
+        <div id="uploadQueue" class="upload-queue hidden"></div>
       </div>
 
-      <div class="card gallery-card">
-        <div class="card-title">图片画廊</div>
-        <div id="imageGallery" class="image-grid">
-          <div class="loading">加载中...</div>
+      <div class="card fm-card">
+        <!-- 面包屑 + 目录操作 -->
+        <div class="fm-top-bar">
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="目录路径"></nav>
+          <div class="fm-top-actions">
+            <button type="button" class="btn-mini btn-ghost" id="btnNewFolder">📁 新建文件夹</button>
+            <button type="button" class="btn-mini btn-ghost" id="btnNewTextFile">📝 新建文件</button>
+            <button type="button" class="btn-mini btn-ghost" id="btnToggleSelect">☑️ 多选</button>
+          </div>
         </div>
-      </div>
 
-      <div class="card files-card">
-        <div class="card-title">文件中心</div>
-        <div id="fileList" class="file-list">
-          <div class="loading">加载中...</div>
+        <!-- 筛选 / 搜索 / 排序 / 视图工具栏 -->
+        <div class="fm-toolbar">
+          <div class="filter-tabs" id="filterTabs">
+            <button type="button" class="tab-btn active" data-tab="all">全部 <span class="tab-count" id="countAll">0</span></button>
+            <button type="button" class="tab-btn" data-tab="images">图片 <span class="tab-count" id="countImages">0</span></button>
+            <button type="button" class="tab-btn" data-tab="files">文件 <span class="tab-count" id="countFiles">0</span></button>
+          </div>
+          <div class="fm-controls">
+            <input type="text" id="fileSearch" class="fm-search" placeholder="搜索当前目录...">
+            <select id="sortSelect" class="fm-select" title="排序方式">
+              <option value="mtime:desc">最新修改</option>
+              <option value="mtime:asc">最早修改</option>
+              <option value="name:asc">名称 A-Z</option>
+              <option value="name:desc">名称 Z-A</option>
+              <option value="size:desc">体积从大到小</option>
+              <option value="size:asc">体积从小到大</option>
+            </select>
+            <button type="button" class="btn-chip" id="btnViewMode" title="切换网格/列表视图">⊞ 网格</button>
+          </div>
+        </div>
+
+        <!-- 批量操作栏 -->
+        <div id="batchBar" class="batch-bar hidden">
+          <div class="batch-left">
+            <span id="batchCount">已选 0 项</span>
+            <button type="button" class="btn-mini btn-ghost" id="btnSelectAll">全选</button>
+            <button type="button" class="btn-mini btn-ghost" id="btnInvertSelect">反选</button>
+            <button type="button" class="btn-mini btn-ghost" id="btnClearSelect">取消</button>
+          </div>
+          <div class="batch-right">
+            <button type="button" class="btn-mini btn-primary" id="btnBatchZip">📦 打包下载</button>
+            <button type="button" class="btn-mini btn-accent" id="btnBatchMove">📂 移动</button>
+            <button type="button" class="btn-mini btn-danger" id="btnBatchDelete">🗑️ 删除</button>
+          </div>
+        </div>
+
+        <!-- 文件管理器主体 -->
+        <div id="fileManagerBody" class="fm-body">
+          <div class="empty-state">加载中...</div>
         </div>
       </div>
     </div>
   </div>
-
-  <!-- 吐司提示 -->
-  <div id="toast" class="toast"></div>
 </div>
+
+<!-- 全屏拖拽上传遮罩 -->
+<div id="dropOverlay" class="drop-overlay hidden">
+  <div class="drop-overlay-box">
+    <div class="drop-overlay-icon">📥</div>
+    <div class="drop-overlay-title">释放鼠标即可上传</div>
+    <div class="drop-overlay-sub" id="dropTargetHint">上传到当前目录</div>
+  </div>
+</div>
+
+<!-- 图片灯箱 Modal -->
+<div id="lightboxModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" data-close-modal="lightboxModal"></div>
+  <div class="lightbox-content">
+    <div class="lightbox-header">
+      <div class="lightbox-info">
+        <span id="lbTitle" class="lb-title"></span>
+        <span id="lbMeta" class="lb-meta"></span>
+      </div>
+      <div class="lightbox-actions">
+        <button type="button" class="btn-mini btn-primary" id="lbCopyImg">📋 复制图片</button>
+        <button type="button" class="btn-mini btn-ghost" id="lbCopyUrl">🔗 复制链接</button>
+        <a id="lbDownload" class="btn-mini btn-success" download>⬇️ 下载</a>
+        <button type="button" class="btn-mini btn-ghost" id="lbRename">✏️ 重命名</button>
+        <button type="button" class="btn-mini btn-danger" id="lbDelete">🗑️ 删除</button>
+        <button type="button" class="btn-mini btn-ghost" data-close-modal="lightboxModal">✕</button>
+      </div>
+    </div>
+    <div class="lightbox-stage">
+      <button type="button" class="lb-nav lb-prev" id="lbPrev" title="上一张 (←)">‹</button>
+      <img id="lbImage" src="" alt="">
+      <button type="button" class="lb-nav lb-next" id="lbNext" title="下一张 (→)">›</button>
+    </div>
+  </div>
+</div>
+
+<!-- 文件在线预览 & 文本编辑 Modal -->
+<div id="previewModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" data-close-modal="previewModal"></div>
+  <div class="modal-dialog modal-lg">
+    <div class="modal-header">
+      <div>
+        <div id="pvTitle" class="modal-title">文件预览</div>
+        <div id="pvMeta" class="modal-subtitle"></div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn-mini btn-success hidden" id="pvSaveBtn">💾 保存修改</button>
+        <button type="button" class="btn-mini btn-accent hidden" id="pvCopyBtn">📋 复制内容</button>
+        <a id="pvDownload" class="btn-mini btn-primary" download>⬇️ 下载</a>
+        <button type="button" class="btn-mini btn-ghost" data-close-modal="previewModal">✕</button>
+      </div>
+    </div>
+    <div id="pvBody" class="modal-body pv-body"></div>
+  </div>
+</div>
+
+<!-- 通用输入/操作 Modal (新建文件夹/重命名/移动/标签/新建文本文件) -->
+<div id="actionModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" data-close-modal="actionModal"></div>
+  <div class="modal-dialog modal-sm">
+    <div class="modal-header">
+      <div id="amTitle" class="modal-title">操作</div>
+      <button type="button" class="btn-mini btn-ghost" data-close-modal="actionModal">✕</button>
+    </div>
+    <form id="amForm" class="modal-body am-form">
+      <div id="amFields"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn-tool btn-ghost" data-close-modal="actionModal">取消</button>
+        <button type="submit" class="btn-tool btn-primary" id="amSubmitBtn">确定</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 吐司提示 -->
+<div id="toast" class="toast"></div>
 
 <script src="clipboard.js"></script>
 <script src="/main/sakana-loader.js"></script>

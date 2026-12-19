@@ -16,7 +16,6 @@ from pathlib import Path
 import urllib.request
 import win32gui
 import win32con
-import win32clipboard
 import asyncio
 from zBPLoader import is_bp_enabled
 from zBarkCustom import PerseusNotifyMsg, PerseusErrorMsg,PerseusWarningMsg
@@ -31,8 +30,8 @@ from zPluginLoader import load_plugins, find_plugin_asset
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
-# 配置请求大小限制
-app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024
+# 配置请求大小限制（默认 200MB，可通过 pushserver.max_content_length_mb 调整）
+app.config['MAX_CONTENT_LENGTH'] = int(get_config("pushserver.max_content_length_mb", default=200)) * 1024 * 1024
 
 # 统一加载和注册 plugin 目录下的插件路由
 load_plugins(app)
@@ -160,6 +159,14 @@ if is_bp_enabled("custom_bp"):
         logger.success("成功加载并注册 Blueprint: custom_bp")
     except Exception as e:
         logger.error("加载 Blueprint [custom_bp] 失败: {}", e)
+
+if is_bp_enabled("clip_bp"):
+    try:
+        from zClipApi import clip_bp
+        app.register_blueprint(clip_bp)
+        logger.success("成功加载并注册 Blueprint: clip_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [clip_bp] 失败: {}", e)
 
 # 监听端口
 LISTEN_PORT = get_config("pushserver.listen_port", default=25566)
@@ -958,83 +965,6 @@ def handle_main_stats_get():
             pass
     return get_status_response(stats,bot_stats)
 
-# ==================== 剪切板缓存与文件管理 (servercache/clipboard) ====================
-
-CLIPBOARD_DIR = os.path.join(BASE_DIR, "servercache", "clipboard")
-os.makedirs(CLIPBOARD_DIR, exist_ok=True)
-
-def get_clipboard_text_path():
-    return os.path.join(CLIPBOARD_DIR, "content.txt")
-
-def get_clipboard_history_path():
-    return os.path.join(CLIPBOARD_DIR, "text_history.json")
-
-def format_size(size_bytes):
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    elif size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    else:
-        return f"{size_bytes / (1024 * 1024):.1f} MB"
-
-def read_clipboard_cache():
-    text_path = get_clipboard_text_path()
-    text_content = ""
-    if os.path.exists(text_path):
-        try:
-            with open(text_path, "r", encoding="utf-8") as f:
-                text_content = f.read()
-        except Exception:
-            pass
-
-    history_path = get_clipboard_history_path()
-    history = []
-    if os.path.exists(history_path):
-        try:
-            with open(history_path, "r", encoding="utf-8") as f:
-                history = json.load(f)
-                if not isinstance(history, list):
-                    history = []
-        except Exception:
-            history = []
-
-    images = []
-    files = []
-    internal_files = {"content.txt", "text_history.json"}
-    if os.path.exists(CLIPBOARD_DIR):
-        try:
-            valid_img_exts = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
-            # 按修改时间降序排列
-            all_entries = sorted(
-                [f for f in os.listdir(CLIPBOARD_DIR) if f not in internal_files],
-                key=lambda x: os.path.getmtime(os.path.join(CLIPBOARD_DIR, x)),
-                reverse=True
-            )
-            for f in all_entries:
-                full_path = os.path.join(CLIPBOARD_DIR, f)
-                if os.path.isfile(full_path):
-                    stat = os.stat(full_path)
-                    mtime_str = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                    item_info = {
-                        "name": f,
-                        "size": format_size(stat.st_size),
-                        "time": mtime_str,
-                        "url": f"/clipboard/file/{f}"
-                    }
-                    if f.lower().endswith(valid_img_exts):
-                        images.append(item_info)
-                    else:
-                        files.append(item_info)
-        except Exception:
-            pass
-
-    return {
-        "text": text_content,
-        "history": history,
-        "images": images,
-        "files": files
-    }
-
 def is_bot_online():
     try:
         response = requests.get("http://127.0.0.1:25567/ping", timeout=0.1)
@@ -1045,125 +975,6 @@ def is_bot_online():
     except Exception:
         pass
     return False
-
-@app.route("/clipboard/file/<path:filename>", methods=["GET"])
-def serve_clipboard_file(filename):
-    """访问或下载 servercache/clipboard 文件夹中的缓存图片/文件"""
-    as_attachment = parse_bool(request.args.get("download", False))
-    return send_from_directory(CLIPBOARD_DIR, filename, as_attachment=as_attachment)
-
-@app.route("/clipboard", methods=["GET", "POST"])
-def handle_clipboard():
-    """
-    剪贴板与缓存路由 /clipboard：
-    GET: 返回当前缓存的文本内容、历史记录、图片列表及文件列表
-    POST: 
-      - 保存文本: action=save_text & text=xxx (自动追加历史)
-      - 清空历史: action=clear_history
-      - 清空当前文本: action=clear_text
-      - 删除文件: action=delete & filename=xxx
-      - 上传文件: multipart/form-data 文件域 file
-    """
-    if request.method == "GET":
-        data = read_clipboard_cache()
-        return format_response({"status": "ok", **data}, 200)
-    else:
-        req_data = collect_request_dict()
-        action = req_data.get("action")
-        
-        # 1. 删除文件
-        if action == "delete":
-            filename = req_data.get("filename")
-            if filename:
-                safe_name = os.path.basename(filename)
-                target_file = os.path.join(CLIPBOARD_DIR, safe_name)
-                if os.path.exists(target_file) and os.path.isfile(target_file):
-                    try:
-                        os.remove(target_file)
-                        return format_response({"status": "ok", "message": f"文件 {safe_name} 已删除", **read_clipboard_cache()}, 200)
-                    except Exception as e:
-                        return format_response({"status": "error", "message": f"删除失败: {e}"}, 500)
-            return format_response({"status": "error", "message": "未指定文件名"}, 400)
-
-        # 2. 清空历史
-        if action == "clear_history":
-            history_path = get_clipboard_history_path()
-            try:
-                with open(history_path, "w", encoding="utf-8") as f:
-                    json.dump([], f)
-                return format_response({"status": "ok", "message": "历史记录已清空", **read_clipboard_cache()}, 200)
-            except Exception as e:
-                return format_response({"status": "error", "message": f"操作失败: {e}"}, 500)
-
-        # 3. 清空当前文本
-        if action == "clear_text":
-            text_path = get_clipboard_text_path()
-            try:
-                with open(text_path, "w", encoding="utf-8") as f:
-                    f.write("")
-                return format_response({"status": "ok", "message": "文本已清空", **read_clipboard_cache()}, 200)
-            except Exception as e:
-                return format_response({"status": "error", "message": f"操作失败: {e}"}, 500)
-
-        # 4. 上传文件 (通用)
-        if 'file' in request.files:
-            file = request.files['file']
-            if file and file.filename:
-                # 保留原始文件名但做安全处理，如果冲突则附加时间戳
-                original_name = os.path.basename(file.filename)
-                name, ext = os.path.splitext(original_name)
-                final_name = original_name
-                save_path = os.path.join(CLIPBOARD_DIR, final_name)
-                
-                # 如果文件已存在，则生成新名字
-                if os.path.exists(save_path):
-                    final_name = f"{name}_{int(time.time())}{ext}"
-                    save_path = os.path.join(CLIPBOARD_DIR, final_name)
-                
-                try:
-                    file.save(save_path)
-                    return format_response({"status": "ok", "message": "文件上传成功", "filename": final_name, **read_clipboard_cache()}, 200)
-                except Exception as e:
-                    return format_response({"status": "error", "message": f"保存失败: {e}"}, 500)
-
-        # 5. 保存文本 (包含历史逻辑)
-        text = req_data.get("text") or req_data.get("content")
-        if text is not None or action == "save_text":
-            text = text or ""
-            text_path = get_clipboard_text_path()
-            history_path = get_clipboard_history_path()
-            try:
-                # 保存当前文本
-                with open(text_path, "w", encoding="utf-8") as f:
-                    f.write(str(text))
-                
-                # 更新历史记录
-                if text.strip():
-                    history = []
-                    if os.path.exists(history_path):
-                        try:
-                            with open(history_path, "r", encoding="utf-8") as f:
-                                history = json.load(f)
-                        except Exception: pass
-                    
-                    # 如果和上一条内容不同，则存入
-                    if not history or history[0].get("content") != text:
-                        new_entry = {
-                            "id": int(time.time() * 1000),
-                            "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                            "content": text
-                        }
-                        history.insert(0, new_entry)
-                        # 保留最近100条
-                        history = history[:100]
-                        with open(history_path, "w", encoding="utf-8") as f:
-                            json.dump(history, f, ensure_ascii=False, indent=2)
-
-                return format_response({"status": "ok", "message": "保存成功", **read_clipboard_cache()}, 200)
-            except Exception as e:
-                return format_response({"status": "error", "message": f"保存失败: {e}"}, 500)
-
-        return format_response({"status": "error", "message": "未知请求"}, 400)
 
 # ==================== 控制路由命令 ====================
 
