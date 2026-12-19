@@ -29,25 +29,106 @@ MIN_GREET_MINUTES = 60
 MAX_GREET_MINUTES = 2880
 DEFAULT_GREET_MINUTES = 360
 
-_KEYBOARD_TAG_RE = re.compile(r"<keyboard>(.*?)</keyboard>", re.IGNORECASE | re.DOTALL)
+_KEYBOARD_TAG_RE = re.compile(r"(?:```(?:json)?\s*)?<keyboard>(.*?)</keyboard>(?:\s*```)?", re.IGNORECASE | re.DOTALL)
 _NEXT_GREET_MIN_RE = re.compile(r"<next_greet_minutes>\s*(\d+)\s*</next_greet_minutes>", re.IGNORECASE)
 _NEXT_GREET_HOUR_RE = re.compile(r"<next_greet_hours>\s*(\d+(?:\.\d+)?)\s*</next_greet_hours>", re.IGNORECASE)
 _MARKDOWN_HINT_RE = re.compile(r"(\*\*[^*\n]+\*\*|```|`[^`\n]+`|^>\s|^#{1,4}\s)", re.MULTILINE)
 
 
-def parse_ai_reply_markup(raw_text: str) -> dict[str, Any]:
-    """解析 AI 回复末尾可选的 <keyboard> 与 <next_greet_minutes> 标签，返回净化后的正文与富媒体结构"""
-    text = str(raw_text or "").strip()
+def _normalize_keyboard_rows(raw_rows: Any) -> list[list[tuple[str, str]]]:
+    """宽容解析 AI 输出的按钮结构（支持二维数组、一维数组、字符串 '文案|数据' 或字典），返回规范二维按钮列表"""
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return []
+
+    def _extract_btn(btn: Any) -> tuple[str, str] | None:
+        label, data = "", ""
+        if isinstance(btn, str):
+            if "|" in btn:
+                label, data = btn.split("|", 1)
+            else:
+                label, data = btn, btn
+        elif isinstance(btn, dict):
+            label = str(
+                btn.get("label")
+                or btn.get("text")
+                or btn.get("title")
+                or btn.get("name")
+                or ""
+            )
+            data = str(
+                btn.get("data")
+                or btn.get("value")
+                or btn.get("cmd")
+                or btn.get("command")
+                or btn.get("send")
+                or label
+            )
+        elif isinstance(btn, (list, tuple)) and len(btn) >= 2:
+            label, data = str(btn[0] or ""), str(btn[1] or "")
+        label = label.strip()[:20]
+        data = data.strip()[:100]
+        if label and data:
+            return (label, data)
+        return None
+
+    # 若模型输出了一维数组（如 [{"label": ...}, ...] 或 ["A|a", "B|b"]），自动按每行 3 个切分
+    is_2d = any(isinstance(item, list) for item in raw_rows)
+    if not is_2d:
+        flat_btns = [b for b in (_extract_btn(x) for x in raw_rows[:9]) if b]
+        return [flat_btns[i : i + 3] for i in range(0, len(flat_btns), 3)][:3]
+
+    button_rows: list[list[tuple[str, str]]] = []
+    for row in raw_rows[:3]:
+        if isinstance(row, list):
+            clean_row = [b for b in (_extract_btn(x) for x in row[:3]) if b]
+            if clean_row:
+                button_rows.append(clean_row)
+        else:
+            single = _extract_btn(row)
+            if single:
+                button_rows.append([single])
+    return button_rows
+
+
+def parse_ai_reply_markup(
+    raw_text: str, structured_data: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """解析 AI 回复（优先读取结构化 JSON 字段，兼容旧版 <keyboard>/<next_greet_minutes> 标签），返回净化后的正文与富媒体结构"""
+    text = str((structured_data.get("reply") if isinstance(structured_data, dict) else None) or raw_text or "").strip()
     keyboard = None
     next_greet_minutes = None
+    mood = None
+    affection_delta = None
 
-    # 1. 提取下次打招呼时间标签
+    if isinstance(structured_data, dict):
+        if structured_data.get("mood"):
+            mood = str(structured_data["mood"]).strip()[:20]
+        if structured_data.get("affection_delta") is not None:
+            try:
+                affection_delta = max(-3, min(3, int(structured_data["affection_delta"])))
+            except (ValueError, TypeError):
+                affection_delta = None
+        if structured_data.get("next_greet_minutes") is not None:
+            try:
+                next_greet_minutes = max(
+                    MIN_GREET_MINUTES,
+                    min(MAX_GREET_MINUTES, int(structured_data["next_greet_minutes"])),
+                )
+            except (ValueError, TypeError):
+                next_greet_minutes = None
+        if structured_data.get("keyboard"):
+            btn_rows = _normalize_keyboard_rows(structured_data["keyboard"])
+            if btn_rows:
+                keyboard = _build_keyboard(btn_rows)
+
+    # 1. 兜底提取并清除可能残留在正文中的下次打招呼时间标签
     m_min = _NEXT_GREET_MIN_RE.search(text)
     if m_min:
-        try:
-            next_greet_minutes = max(MIN_GREET_MINUTES, min(MAX_GREET_MINUTES, int(m_min.group(1))))
-        except Exception:
-            next_greet_minutes = None
+        if next_greet_minutes is None:
+            try:
+                next_greet_minutes = max(MIN_GREET_MINUTES, min(MAX_GREET_MINUTES, int(m_min.group(1))))
+            except Exception:
+                next_greet_minutes = None
         text = _NEXT_GREET_MIN_RE.sub("", text)
 
     m_hr = _NEXT_GREET_HOUR_RE.search(text)
@@ -60,39 +141,21 @@ def parse_ai_reply_markup(raw_text: str) -> dict[str, Any]:
                 next_greet_minutes = None
         text = _NEXT_GREET_HOUR_RE.sub("", text)
 
-    # 2. 提取可选 <keyboard> 标签
+    # 2. 兜底提取并清除正文中的 <keyboard> 标签
     m_kb = _KEYBOARD_TAG_RE.search(text)
     if m_kb:
         raw_kb = m_kb.group(1).strip()
         text = _KEYBOARD_TAG_RE.sub("", text)
-        try:
-            parsed_rows = json.loads(raw_kb)
-            if isinstance(parsed_rows, list):
-                button_rows = []
-                for row in parsed_rows[:2]:
-                    if not isinstance(row, list):
-                        continue
-                    clean_row = []
-                    for btn in row[:3]:
-                        label, data = "", ""
-                        if isinstance(btn, str):
-                            if "|" in btn:
-                                label, data = btn.split("|", 1)
-                            else:
-                                label, data = btn, btn
-                        elif isinstance(btn, dict):
-                            label = str(btn.get("label") or "")
-                            data = str(btn.get("data") or label)
-                        label = label.strip()[:12]
-                        data = data.strip()[:60]
-                        if label and data:
-                            clean_row.append((label, data))
-                    if clean_row:
-                        button_rows.append(clean_row)
-                if button_rows:
-                    keyboard = _build_keyboard(button_rows)
-        except Exception as e:
-            _logger.warning(f"[ChatMarkup] 解析 AI <keyboard> 标签失败，已忽略: {e}")
+        if keyboard is None:
+            # 清理可能包裹在内的 markdown 代码块
+            raw_kb_clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_kb, flags=re.IGNORECASE).strip()
+            try:
+                parsed_rows = json.loads(raw_kb_clean)
+                btn_rows = _normalize_keyboard_rows(parsed_rows)
+                if btn_rows:
+                    keyboard = _build_keyboard(btn_rows)
+            except Exception as e:
+                _logger.warning(f"[ChatMarkup] 解析 AI <keyboard> 标签失败，已忽略: {e}")
 
     text = text.strip()
     has_md = bool(keyboard) or bool(_MARKDOWN_HINT_RE.search(text))
@@ -101,6 +164,8 @@ def parse_ai_reply_markup(raw_text: str) -> dict[str, Any]:
         "msg_type": 2 if has_md else 0,
         "keyboard": keyboard,
         "next_greet_minutes": next_greet_minutes,
+        "mood": mood,
+        "affection_delta": affection_delta,
     }
 
 
@@ -380,7 +445,7 @@ def ocr_image_bytes(img_bytes: bytes, lang: str = "chi_sim+eng") -> str:
 
 
 def ocr_image_from_url(url: str, timeout: int = 10) -> str:
-    """下载附件图片并执行 OCR 文字识别"""
+    """下载附件图片并执行 OCR 文字识别（备用回退方案）"""
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         return ""
     try:
@@ -399,6 +464,72 @@ def ocr_image_from_url(url: str, timeout: int = 10) -> str:
     except Exception as e:
         _logger.error(f"[ChatOCR] 下载图片失败: {e}")
         return ""
+
+
+def _detect_image_mime(img_bytes: bytes, fallback_mime: str = "image/jpeg") -> str:
+    """根据图片魔数推断真实 MIME 类型"""
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if img_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if img_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(img_bytes) >= 12 and img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    fb = (fallback_mime or "").split(";")[0].strip().lower()
+    if fb.startswith("image/"):
+        return fb
+    return "image/jpeg"
+
+
+def download_image_from_url(
+    url: str, content_type_hint: str = "", timeout: int = 12
+) -> dict[str, Any] | None:
+    """下载附件图片供多模态模型直接读取（超大图片自动压缩以降低延迟与 token 消耗）"""
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        return None
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            header_ct = resp.headers.get("Content-Type", "") if getattr(resp, "headers", None) else ""
+            img_bytes = resp.read(MAX_OCR_IMAGE_BYTES + 1)
+        if not img_bytes or len(img_bytes) > MAX_OCR_IMAGE_BYTES:
+            _logger.warning(f"[ChatVision] 图片为空或超过大小限制 ({MAX_OCR_IMAGE_BYTES} bytes)，跳过")
+            return None
+
+        mime_type = _detect_image_mime(img_bytes, content_type_hint or header_ct)
+
+        # 若图片大于 1.8MB 或分辨率过大，借助 PIL 自动缩放并转为 JPEG 压缩
+        if len(img_bytes) > 1800 * 1024 and mime_type != "image/gif":
+            try:
+                from PIL import Image
+
+                with Image.open(io.BytesIO(img_bytes)) as pil_img:
+                    max_side = 1600
+                    w, h = pil_img.size
+                    if max(w, h) > max_side:
+                        scale = max_side / float(max(w, h))
+                        pil_img = pil_img.resize(
+                            (max(1, int(w * scale)), max(1, int(h * scale))),
+                            Image.Resampling.LANCZOS,
+                        )
+                    buf = io.BytesIO()
+                    pil_img.convert("RGB").save(buf, format="JPEG", quality=85)
+                    img_bytes = buf.getvalue()
+                    mime_type = "image/jpeg"
+            except Exception:
+                pass
+
+        _logger.info(
+            f"[ChatVision] 下载图片成功 | mime={mime_type} | size={len(img_bytes)} bytes"
+        )
+        return {"bytes": img_bytes, "mime_type": mime_type}
+    except Exception as e:
+        _logger.error(f"[ChatVision] 下载图片失败: {e}")
+        return None
 
 
 def strip_qq_faces(text: str) -> str:
@@ -461,9 +592,9 @@ def save_chat_config(data_mgr, chat_cfg: dict[str, Any]) -> None:
     data_mgr.set_opsetting(opsetting)
 
 
-def _make_button(label: str, data: str, style: int = 1) -> dict:
-    return {
-        "render_data": {"label": label, "style": style, "type": 0},
+def _make_button(label: str, data: str, style: int = 1, btn_id: str = "") -> dict:
+    btn = {
+        "render_data": {"label": label, "visited_label": label, "style": style},
         "action": {
             "type": 2,
             "permission": {"type": 2},
@@ -471,20 +602,32 @@ def _make_button(label: str, data: str, style: int = 1) -> dict:
             "enter": True,
         },
     }
+    if btn_id:
+        btn["id"] = str(btn_id)
+    return btn
 
 
 def _build_keyboard(button_rows: list) -> dict:
     rows = []
+    idx = 0
     for row in button_rows:
         buttons = []
         for b in row:
+            idx += 1
             if isinstance(b, dict):
-                buttons.append(b)
+                btn_copy = dict(b)
+                if "render_data" in btn_copy and isinstance(btn_copy["render_data"], dict):
+                    rd = dict(btn_copy["render_data"])
+                    rd.pop("type", None)
+                    btn_copy["render_data"] = rd
+                btn_copy.setdefault("id", str(idx))
+                buttons.append(btn_copy)
             elif isinstance(b, tuple) and len(b) >= 2:
                 label, act = b[0], b[1]
                 style = b[2] if len(b) > 2 else 1
-                buttons.append(_make_button(label, act, style))
-        rows.append({"buttons": buttons})
+                buttons.append(_make_button(label, act, style, btn_id=str(idx)))
+        if buttons:
+            rows.append({"buttons": buttons})
     return {"content": {"rows": rows}}
 
 
@@ -551,6 +694,8 @@ class ChatSystem:
             "forced_scene": "",
             "model": "default",
             "thinking_level": "default",
+            "search_enabled": True,
+            "structured_output": True,
             "pending_retry": None,
             "greeting_enabled": True,
             "next_greet_at": 0.0,
@@ -602,6 +747,10 @@ class ChatSystem:
                             session["model"] = "default"
                         if not zGemini.normalize_thinking_level(session.get("thinking_level")):
                             session["thinking_level"] = "default"
+                        if "search_enabled" not in session:
+                            session["search_enabled"] = True
+                        if "structured_output" not in session:
+                            session["structured_output"] = True
                         if "greeting_enabled" not in session:
                             session["greeting_enabled"] = True
                         for ts_key in ("next_greet_at", "last_greet_at", "last_user_active_at"):
@@ -788,6 +937,96 @@ class ChatSystem:
             merged = merged[:MAX_OCR_TEXT_LEN] + "..."
         return merged
 
+    def download_and_cache_images(
+        self,
+        image_attachments: list[dict[str, Any]],
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ) -> list[dict[str, str]]:
+        """下载附件图片并缓存到本地会话图片目录，返回 [{"path": ..., "mime_type": ...}] 供多模态模型直接读取"""
+        if not image_attachments:
+            return []
+        skey = self.get_session_key(sender_openid, group_id, is_c2c)
+        safe_skey = re.sub(r"[^A-Za-z0-9_\-]", "_", skey)
+        img_dir = os.path.join(self.chat_dir, "images", safe_skey)
+        os.makedirs(img_dir, exist_ok=True)
+
+        ext_map = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+        }
+        saved_items: list[dict[str, str]] = []
+        ts_prefix = int(time.time() * 1000)
+        for idx, att in enumerate(image_attachments[:MAX_OCR_IMAGES_PER_MSG], 1):
+            url = str(att.get("url") or "").strip() if isinstance(att, dict) else str(att or "").strip()
+            ct_hint = str(att.get("content_type") or "") if isinstance(att, dict) else ""
+            if not url:
+                continue
+            dl = download_image_from_url(url, content_type_hint=ct_hint)
+            if not dl:
+                continue
+            ext = ext_map.get(dl["mime_type"], ".jpg")
+            fname = f"{ts_prefix}_{idx}{ext}"
+            fpath = os.path.join(img_dir, fname)
+            try:
+                with open(fpath, "wb") as f:
+                    f.write(dl["bytes"])
+                saved_items.append({"path": fpath, "mime_type": dl["mime_type"]})
+            except Exception as e:
+                _logger.error(f"[ChatVision] 保存图片缓存失败: {e}")
+
+        # 仅保留最近 12 张缓存图片，防止磁盘无限增长
+        try:
+            all_files = sorted(
+                (os.path.join(img_dir, fn) for fn in os.listdir(img_dir)),
+                key=lambda p: os.path.getmtime(p),
+            )
+            for old_f in all_files[:-12]:
+                try:
+                    os.remove(old_f)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        return saved_items
+
+    @staticmethod
+    def _load_image_parts(image_refs: list[dict[str, Any]], limit: int = 4) -> list[dict[str, Any]]:
+        """从本地缓存路径或内存字典加载可用于 zGemini.chat_gemini 的图片字节列表"""
+        loaded: list[dict[str, Any]] = []
+        for ref in image_refs or []:
+            if len(loaded) >= limit:
+                break
+            if not isinstance(ref, dict):
+                continue
+            if isinstance(ref.get("bytes"), (bytes, bytearray)) and ref["bytes"]:
+                loaded.append(
+                    {
+                        "bytes": bytes(ref["bytes"]),
+                        "mime_type": str(ref.get("mime_type") or "image/jpeg"),
+                    }
+                )
+                continue
+            fpath = str(ref.get("path") or "").strip()
+            if fpath and os.path.isfile(fpath):
+                try:
+                    with open(fpath, "rb") as f:
+                        raw = f.read(MAX_OCR_IMAGE_BYTES + 1)
+                    if raw and len(raw) <= MAX_OCR_IMAGE_BYTES:
+                        loaded.append(
+                            {
+                                "bytes": raw,
+                                "mime_type": str(ref.get("mime_type") or _detect_image_mime(raw)),
+                            }
+                        )
+                except Exception as e:
+                    _logger.warning(f"[ChatVision] 读取缓存图片失败 ({fpath}): {e}")
+        return loaded
+
     def append_passive_history(
         self,
         content: str,
@@ -795,8 +1034,9 @@ class ChatSystem:
         group_id: str = "",
         is_c2c: bool = False,
         sender_nickname: str = "",
+        images: list[dict[str, str]] | None = None,
     ) -> bool:
-        """将内容静默写入当前 chat 会话的历史记录中（不触发 AI 回复）"""
+        """将内容（及可选多模态图片引用）静默写入当前 chat 会话的历史记录中（不触发 AI 回复）"""
         clean_content = strip_qq_faces(content)
         if not clean_content or is_unviewable_message(clean_content):
             return False
@@ -817,22 +1057,23 @@ class ChatSystem:
             formatted = clean_content
 
         history = list(session.get("history", []))
-        history.append(
-            {
-                "role": "user",
-                "content": formatted,
-                "sender": uid,
-                "timestamp": datetime.now().isoformat(),
-                "passive": True,
-            }
-        )
+        entry: dict[str, Any] = {
+            "role": "user",
+            "content": formatted,
+            "sender": uid,
+            "timestamp": datetime.now().isoformat(),
+            "passive": True,
+        }
+        if images:
+            entry["images"] = list(images[:MAX_OCR_IMAGES_PER_MSG])
+        history.append(entry)
         max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
         if len(history) > max_hist and not session.get("auto_compress", True):
             history = history[-max_hist:]
         session["history"] = history
         self._save_session(skey, session)
         _logger.info(
-            f"[ChatSystem] 静默写入聊天记录（不唤起回复） | session={skey} | history_len={len(history)} | preview={clean_content[:60]!r}"
+            f"[ChatSystem] 静默写入聊天记录（不唤起回复） | session={skey} | images={len(images or [])} | history_len={len(history)} | preview={clean_content[:60]!r}"
         )
         return True
 
@@ -953,11 +1194,12 @@ class ChatSystem:
         sender_openid: str = "",
         group_id: str = "",
         is_c2c: bool = False,
-        batched_messages: list[dict[str, str]] | None = None,
+        batched_messages: list[dict[str, Any]] | None = None,
         bypass_cooldown: bool = False,
         prebuilt_user_content: str | None = None,
+        images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """将非指令文本（或 5s 合并消息批次）交由底层模型回复，支持 Markdown/Keyboard、错误重试与模型切换"""
+        """将非指令文本（或合并消息批次+多模态图片）交由底层模型回复，支持联网搜索、结构化输出、Markdown/Keyboard、错误重试与模型切换"""
         allowed, reason = self.can_use_chat(
             sender_openid, group_id=group_id, is_c2c=is_c2c
         )
@@ -971,17 +1213,23 @@ class ChatSystem:
         session = self._load_session(skey)
         is_group = (not is_c2c) and bool(group_id)
 
+        # 收集本轮携带的多模态图片引用（来自 batched_messages 或 images 参数）
+        turn_image_refs: list[dict[str, Any]] = list(images or [])
+
         # 整理本次待发送的用户输入（自动过滤 QQ 表情标签与不可查看占位消息）
-        raw_items: list[dict[str, str]] = []
+        raw_items: list[dict[str, Any]] = []
         if prebuilt_user_content is not None:
             user_content = str(prebuilt_user_content).strip()
             c2c_user_name = "" if is_group else self.get_user_display_name(session, sender_openid)
-            if not user_content:
+            if not user_content and not turn_image_refs:
                 return {"ok": False, "text": "", "usage": None, "skipped": True}
         else:
             if batched_messages:
                 for item in batched_messages:
                     cleaned = strip_qq_faces(item.get("text", ""))
+                    item_imgs = item.get("images") or []
+                    if item_imgs:
+                        turn_image_refs.extend(item_imgs)
                     if cleaned and not is_unviewable_message(cleaned):
                         raw_items.append(
                             {
@@ -1033,12 +1281,13 @@ class ChatSystem:
                 "sender_openid": normalize_id(sender_openid),
                 "group_id": normalize_id(group_id),
                 "is_c2c": bool(is_c2c),
+                "images": turn_image_refs[:MAX_OCR_IMAGES_PER_MSG],
                 "timestamp": datetime.now().isoformat(),
             }
             self._save_session(skey, session)
             _logger.info(f"[ChatSystem] 会话处于额度冷却中 | session={skey} | remain={remain}s")
             return _build_error_reply_with_keyboard(
-                f"刚刚聊太累啦，还在回气中（约 {remain} 秒后恢复，也可直接点击重试或切换模型线路~）",
+                f"刚刚聊太累啦，还在回气中（约 {remain} 秒后恢复，也可直接点击重试或切换模型~）",
                 error_type="quota_exceeded",
             )
 
@@ -1056,28 +1305,57 @@ class ChatSystem:
                 # 压缩失败时降级裁剪，避免上下文无限增长
                 history = history[-max_hist:]
 
-        messages_for_api = []
-        for m in history[-max_hist:]:
+        # 将历史记录转为 API 消息（同时为最近几条带图片的历史消息附带多模态图片字节，总量上限 4 张）
+        recent_slice = history[-max_hist:]
+        vision_enabled = self.is_image_ocr_enabled()
+        remaining_img_budget = MAX_OCR_IMAGES_PER_MSG if vision_enabled else 0
+        # 优先把图片额度留给本轮附带的图片
+        turn_img_parts = (
+            self._load_image_parts(turn_image_refs, limit=remaining_img_budget)
+            if remaining_img_budget > 0
+            else []
+        )
+        remaining_img_budget = max(0, remaining_img_budget - len(turn_img_parts))
+
+        # 找出最近 6 条历史里带有图片缓存的索引（通常是刚发完纯图片接着发文字提问）
+        hist_img_map: dict[int, list[dict[str, Any]]] = {}
+        if remaining_img_budget > 0 and recent_slice:
+            tail_start = max(0, len(recent_slice) - 6)
+            for idx in range(len(recent_slice) - 1, tail_start - 1, -1):
+                if remaining_img_budget <= 0:
+                    break
+                m_imgs = recent_slice[idx].get("images") or []
+                if m_imgs:
+                    parts = self._load_image_parts(m_imgs, limit=remaining_img_budget)
+                    if parts:
+                        hist_img_map[idx] = parts
+                        remaining_img_budget -= len(parts)
+
+        messages_for_api: list[dict[str, Any]] = []
+        for idx, m in enumerate(recent_slice):
             role = m.get("role", "user")
             content = m.get("content", "")
             if role == "user":
                 ts_prefix = _format_ts_prefix(m.get("timestamp", ""))
-                messages_for_api.append({"role": role, "content": f"{ts_prefix}{content}"})
+                entry_api: dict[str, Any] = {"role": role, "content": f"{ts_prefix}{content}"}
+                if idx in hist_img_map:
+                    entry_api["images"] = hist_img_map[idx]
+                messages_for_api.append(entry_api)
             else:
                 messages_for_api.append({"role": role, "content": content})
 
         now_dt = datetime.now()
         current_time_str = zGemini.format_current_time_context(now_dt)
-        # 在上下文末尾明确强调最新消息，避免模型过度聚焦较早的上文
-        messages_for_api.append(
-            {
-                "role": "user",
-                "content": (
-                    f"【最新消息 | {now_dt.strftime('%Y-%m-%d %H:%M')}】"
-                    f"（请重点直接回应以下最新发言，历史消息仅作背景参考）\n{user_content}"
-                ),
-            }
-        )
+        latest_msg_entry: dict[str, Any] = {
+            "role": "user",
+            "content": (
+                f"【最新消息 | {now_dt.strftime('%Y-%m-%d %H:%M')}】"
+                f"（请重点直接回应以下最新发言，历史消息仅作背景参考）\n{user_content}"
+            ),
+        }
+        if turn_img_parts:
+            latest_msg_entry["images"] = turn_img_parts
+        messages_for_api.append(latest_msg_entry)
 
         persona_cfg = session.get("persona", {})
         cur_mood = str(session.get("mood") or DEFAULT_MOOD)
@@ -1085,6 +1363,8 @@ class ChatSystem:
         cur_scene = str(session.get("forced_scene") or "")
         effective_model = zGemini.resolve_model_id(session.get("model"))
         cur_thinking = zGemini.normalize_thinking_level(session.get("thinking_level")) or "default"
+        use_search = bool(session.get("search_enabled", True))
+        use_struct = bool(session.get("structured_output", True))
         system_instruction = zGemini.build_system_instruction(
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
@@ -1095,10 +1375,12 @@ class ChatSystem:
             affection=cur_affection,
             affection_label=affection_to_label(cur_affection),
             forced_scene=cur_scene,
+            structured_output=use_struct,
+            enable_search=use_search,
         )
 
         _logger.info(
-            f"[ChatSystem] 发起对话 | session={skey} | model={effective_model} | thinking={cur_thinking} | batch_size={len(raw_items) or 1} | history_len={len(history)} | mood={cur_mood} | affection={cur_affection} | scene={cur_scene or '自由'} | input_len={len(user_content)}"
+            f"[ChatSystem] 发起对话 | session={skey} | model={effective_model} | thinking={cur_thinking} | search={use_search} | struct={use_struct} | imgs={len(turn_img_parts)}+{sum(len(v) for v in hist_img_map.values())} | batch_size={len(raw_items) or 1} | history_len={len(history)} | mood={cur_mood} | affection={cur_affection} | scene={cur_scene or '自由'} | input_len={len(user_content)}"
         )
 
         result = zGemini.chat_gemini(
@@ -1106,22 +1388,31 @@ class ChatSystem:
             system_instruction=system_instruction,
             model=effective_model,
             thinking_level=cur_thinking,
+            enable_search=use_search,
+            structured_output=use_struct,
         )
 
         if result.get("ok"):
-            parsed = parse_ai_reply_markup(result.get("text", ""))
+            parsed = parse_ai_reply_markup(
+                result.get("text", ""), structured_data=result.get("structured")
+            )
             reply_text = parsed["text"]
             usage = result.get("usage")
             now_iso = now_dt.isoformat()
 
-            history.append(
-                {
-                    "role": "user",
-                    "content": user_content,
-                    "sender": normalize_id(sender_openid),
-                    "timestamp": now_iso,
-                }
-            )
+            user_hist_entry: dict[str, Any] = {
+                "role": "user",
+                "content": user_content,
+                "sender": normalize_id(sender_openid),
+                "timestamp": now_iso,
+            }
+            if turn_image_refs:
+                user_hist_entry["images"] = [
+                    {"path": r["path"], "mime_type": r.get("mime_type", "image/jpeg")}
+                    for r in turn_image_refs[:MAX_OCR_IMAGES_PER_MSG]
+                    if isinstance(r, dict) and r.get("path")
+                ]
+            history.append(user_hist_entry)
             history.append(
                 {
                     "role": "assistant",
@@ -1131,9 +1422,14 @@ class ChatSystem:
                 }
             )
 
-            # 写入历史、柔和增长好感度、清空待重试缓存并更新活跃/打招呼时间
+            # 写入历史、应用结构化心情/好感度微调、清空待重试缓存并更新活跃/打招呼时间
             session["history"] = history
-            session["affection"] = min(100, cur_affection + 1)
+            if parsed.get("mood"):
+                session["mood"] = parsed["mood"]
+            aff_delta = parsed.get("affection_delta")
+            if aff_delta is None:
+                aff_delta = 1
+            session["affection"] = max(0, min(100, cur_affection + aff_delta))
             session["pending_retry"] = None
             session["quota_cooldown_until"] = 0
             session["last_user_active_at"] = now_ts
@@ -1150,7 +1446,7 @@ class ChatSystem:
 
             self._save_session(skey, session)
             _logger.info(
-                f"[ChatSystem] 对话完成 | session={skey} | msg_type={parsed['msg_type']} | has_kb={bool(parsed['keyboard'])} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
+                f"[ChatSystem] 对话完成 | session={skey} | msg_type={parsed['msg_type']} | has_kb={bool(parsed['keyboard'])} | mood={session['mood']} | aff={session['affection']} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
             )
             res_dict: dict[str, Any] = {
                 "ok": True,
@@ -1158,6 +1454,7 @@ class ChatSystem:
                 "content": reply_text,
                 "msg_type": parsed["msg_type"],
                 "usage": usage,
+                "grounding": result.get("grounding"),
             }
             if parsed["keyboard"]:
                 res_dict["keyboard"] = parsed["keyboard"]
@@ -1175,12 +1472,17 @@ class ChatSystem:
             "sender_openid": normalize_id(sender_openid),
             "group_id": normalize_id(group_id),
             "is_c2c": bool(is_c2c),
+            "images": [
+                {"path": r["path"], "mime_type": r.get("mime_type", "image/jpeg")}
+                for r in turn_image_refs[:MAX_OCR_IMAGES_PER_MSG]
+                if isinstance(r, dict) and r.get("path")
+            ],
             "timestamp": datetime.now().isoformat(),
         }
         self._save_session(skey, session)
 
         return _build_error_reply_with_keyboard(
-            result.get("text", "刚刚走神了一下，可以点下方按钮重试或切换模型线路~"),
+            result.get("text", "刚刚走神了一下，可以点下方按钮重试或切换模型~"),
             error_type=err_type,
         )
 
@@ -1271,6 +1573,8 @@ class ChatSystem:
         cur_scene = str(session.get("forced_scene") or "")
         effective_model = zGemini.resolve_model_id(session.get("model"))
         cur_thinking = zGemini.normalize_thinking_level(session.get("thinking_level")) or "default"
+        use_search = bool(session.get("search_enabled", True))
+        use_struct = bool(session.get("structured_output", True))
         system_instruction = zGemini.build_system_instruction(
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
@@ -1281,16 +1585,20 @@ class ChatSystem:
             affection=cur_affection,
             affection_label=affection_to_label(cur_affection),
             forced_scene=cur_scene,
+            structured_output=use_struct,
+            enable_search=use_search,
         )
 
         _logger.info(
-            f"[ChatGreet] 触发主动打招呼请求 | session={session_key} | model={effective_model} | thinking={cur_thinking}"
+            f"[ChatGreet] 触发主动打招呼请求 | session={session_key} | model={effective_model} | thinking={cur_thinking} | search={use_search} | struct={use_struct}"
         )
         result = zGemini.chat_gemini(
             messages=recent_for_api,
             system_instruction=system_instruction,
             model=effective_model,
             thinking_level=cur_thinking,
+            enable_search=use_search,
+            structured_output=use_struct,
         )
 
         if not result.get("ok"):
@@ -1306,7 +1614,9 @@ class ChatSystem:
                 "error_type": result.get("error_type"),
             }
 
-        parsed = parse_ai_reply_markup(result.get("text", ""))
+        parsed = parse_ai_reply_markup(
+            result.get("text", ""), structured_data=result.get("structured")
+        )
         reply_text = parsed["text"]
         if not reply_text:
             session["next_greet_at"] = now_ts + DEFAULT_GREET_MINUTES * 60
@@ -1602,6 +1912,7 @@ class ChatSystem:
                 is_c2c=bool(pending.get("is_c2c", is_c2c)),
                 bypass_cooldown=True,
                 prebuilt_user_content=pending["user_content"],
+                images=pending.get("images") or None,
             )
             if isinstance(res, dict) and (res.get("msg_type") == 2 or res.get("keyboard")):
                 return res
@@ -1614,6 +1925,47 @@ class ChatSystem:
         # 10.95 #chat think / #chat 思考（切换思考强度）
         if sub in ("think", "thinking", "effort", "思考", "思考强度"):
             return self._handle_thinking_cmd(parts[2:], skey, session)
+
+        # 10.96 #chat search / #chat 联网（联网搜索开关）
+        if sub in ("search", "web", "联网", "搜索", "联网搜索"):
+            s_act = parts[2].lower() if len(parts) > 2 else "status"
+            if s_act in ("on", "start", "1", "true", "开启"):
+                session["search_enabled"] = True
+                self._save_session(skey, session)
+                return _format_md("🌐 **已开启联网搜索！** 需要查询实时资讯、天气、新闻或外部事实时将自动联网检索。")
+            if s_act in ("off", "stop", "0", "false", "关闭"):
+                session["search_enabled"] = False
+                self._save_session(skey, session)
+                return _format_md("🔴 **已关闭联网搜索。**")
+            enabled = bool(session.get("search_enabled", True))
+            kb = [[("🔴关闭联网" if enabled else "🟢开启联网", "#chat search off" if enabled else "#chat search on"), ("📊聊天状态", "#chat status")]]
+            return _format_md(
+                f"🌐 **【联网搜索状态】**\n"
+                f"• 当前状态：{'🟢 已开启' if enabled else '🔴 已关闭'}\n"
+                "• 用法：`#chat search on` / `#chat search off`",
+                kb,
+            )
+
+        # 10.97 #chat struct / #chat json / #chat 结构化（AI 结构化 JSON 输出开关）
+        if sub in ("struct", "structured", "json", "结构化", "结构化输出"):
+            j_act = parts[2].lower() if len(parts) > 2 else "status"
+            if j_act in ("on", "start", "1", "true", "开启"):
+                session["structured_output"] = True
+                self._save_session(skey, session)
+                return _format_md("🧩 **已开启 AI 结构化输出！** 回复、心情/好感微调、快捷按钮与打招呼计划将通过 JSON Schema 稳定输出。")
+            if j_act in ("off", "stop", "0", "false", "关闭"):
+                session["structured_output"] = False
+                self._save_session(skey, session)
+                return _format_md("🔴 **已关闭 AI 结构化输出**（切换为纯文本自由回复模式）。")
+            enabled = bool(session.get("structured_output", True))
+            kb = [[("🔴关闭结构化" if enabled else "🟢开启结构化", "#chat struct off" if enabled else "#chat struct on"), ("📊聊天状态", "#chat status")]]
+            return _format_md(
+                f"🧩 **【结构化输出状态】**\n"
+                f"• 当前状态：{'🟢 已开启' if enabled else '🔴 已关闭'}\n"
+                "• 能力：稳定分离正文、动态心情/好感度微调、按钮与下次打招呼时间\n"
+                "• 用法：`#chat struct on` / `#chat struct off`",
+                kb,
+            )
 
         # 10.10 #chat greet / #chat 打招呼（主动打招呼开关与状态）
         if sub in ("greet", "greeting", "打招呼", "问候"):
@@ -1701,6 +2053,9 @@ class ChatSystem:
         cur_scene = session.get("forced_scene") or "自由/灵活日常"
         cur_model = zGemini.get_model_display_name(session.get("model"))
         cur_thinking = zGemini.get_thinking_display_name(session.get("thinking_level"))
+        search_badge = "🟢 开启" if session.get("search_enabled", True) else "🔴 关闭"
+        struct_badge = "🟢 开启" if session.get("structured_output", True) else "🔴 关闭"
+        vision_badge = "🟢 多模态直传" if self.is_image_ocr_enabled() else "🔴 已关闭"
         greet_on = bool(session.get("greeting_enabled", True))
         next_greet_at = float(session.get("next_greet_at", 0.0) or 0.0)
         greet_str = (
@@ -1716,6 +2071,7 @@ class ChatSystem:
             f"• 角色名字：**{persona.get('name', '小肥鱼')}** ({custom_flag})\n"
             f"• 当前模型：`{cur_model}`（`#chat model` 切换）\n"
             f"• 思考强度：`{cur_thinking}`（`#chat think` 切换）\n"
+            f"• 联网搜索：{search_badge} | 结构化输出：{struct_badge} | 识图：{vision_badge}\n"
             f"• 心情与好感：`{cur_mood}` | 好感度 `{cur_aff}/100` ({affection_to_label(cur_aff)})\n"
             f"• 当前场景：`{cur_scene}`\n"
             f"• 主动打招呼：{greet_str}\n"
@@ -2034,6 +2390,8 @@ class ChatSystem:
             "• `#chat retry` - 重试上次因限额/超时/限制失败的对话\n"
             "• `#chat model [list/refresh/<模型ID或序号>/default]` - 列出并切换可用模型\n"
             "• `#chat think [default/off/minimal/low/medium/high]` - 设置思考强度\n"
+            "• `#chat search [on/off]` - 开启 / 关闭联网搜索\n"
+            "• `#chat struct [on/off]` - 开启 / 关闭 AI 结构化输出\n"
             "• `#chat greet [on/off/now]` - 主动打招呼开关与状态\n"
             "• `#chat mood <心情/reset>` - 查看或设置角色心情\n"
             "• `#chat affection <0-100/reset>` - 查看或调整好感度\n"

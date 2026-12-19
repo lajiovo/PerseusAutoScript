@@ -349,8 +349,148 @@ ANTI_AWKWARD_STYLE_PROMPT = (
     "2. 拒绝尬聊：说话松弛自然、像熟人日常闲聊一样随意一点，不要为了延续对话而强行一问一答，不要每句话结尾都机械反问（如“你呢？”“今天过得怎么样？”“还有什么想聊的吗？”）。\n"
     "3. 拒绝客服腔与说教：不要动不动就列条目、打官腔或模板化安慰，允许简短接梗、随口吐槽、轻松附和，长短随话题自然变化。\n"
     "4. 结合时间与状态：自然留意当前现实时间（如凌晨、饭点、深夜、周末）、自己当前的心情与好感度，让语气和态度有真实的生活感，但不要生硬报数（不要说出“我现在好感度65”之类的系统词）。\n"
-    "5. 排版与按钮能力（重要）：你可以适度使用简洁的 Markdown 排版（如 **加粗**、> 引用、代码块）让表达更清晰；仅在确实需要给出明确快捷选项或分支互动时，可在回复最末尾附带一行 `<keyboard>[[\"按钮文案|点击后发送的内容\"]]</keyboard>`（最多 2 行、每行最多 3 个按钮）。**注意：keyboard 绝对不要经常用！绝大多数普通日常聊天请不要输出 `<keyboard>` 标签，只在真正有明显选项互动需求时偶尔使用。**"
+    "5. 图片理解能力：如果对方发送了图片，你可以直接看到图片内容并结合上下文自然回应，无需假装看不到，也不要机械念出所有无关细节。\n"
+    "6. 排版与按钮能力（重要）：你可以适度使用简洁的 Markdown 排版（如 **加粗**、> 引用、代码块）让表达更清晰；仅在确实需要给出明确快捷选项或分支互动时，才附带快捷按钮（最多 3 行、每行最多 3 个按钮）。**注意：keyboard 绝对不要经常用！绝大多数普通日常聊天请不要输出任何按钮，只在真正有明显选项互动需求时偶尔使用。**"
 )
+
+# 结构化输出 JSON Schema（支持回复正文、动态心情/好感微调、可选快捷按钮、下次主动打招呼时间）
+CHAT_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "reply": {
+            "type": "STRING",
+            "description": "要发送给用户的自然对话回复正文（支持简洁 Markdown，禁止包含任何系统标签或 JSON 源码）",
+        },
+        "mood": {
+            "type": "STRING",
+            "description": "可选：本轮对话后角色当前的心情短词（如 开心/平静/害羞/无语/期待），心情无变化请留空字符串或 null",
+            "nullable": True,
+        },
+        "affection_delta": {
+            "type": "INTEGER",
+            "description": "可选：本轮互动对好感度的微调值，范围 -3 到 +3（普通对话填 0 或 1）",
+            "nullable": True,
+        },
+        "keyboard": {
+            "type": "ARRAY",
+            "description": "可选：极少数确实需要快捷选项按钮时才填写的二维按钮数组；绝大多数普通聊天请留空数组 []",
+            "nullable": True,
+            "items": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "label": {"type": "STRING", "description": "按钮展示文字（简短，不超过16字）"},
+                        "data": {"type": "STRING", "description": "点击按钮后发送的文字或指令"},
+                    },
+                    "required": ["label", "data"],
+                },
+            },
+        },
+        "next_greet_minutes": {
+            "type": "INTEGER",
+            "description": "可选：自主决定的下次主动打招呼间隔分钟数（60~2880），无需调整时填 null",
+            "nullable": True,
+        },
+    },
+    "required": ["reply"],
+}
+
+STRUCTURED_OUTPUT_PROMPT = (
+    "【结构化输出格式要求】\n"
+    "请严格只输出一个合法的 JSON 对象（不要在 JSON 外面附加任何多余解释），字段如下：\n"
+    '- `reply` (string, 必填)：发给用户的自然对话正文（可含简洁 Markdown，不要写入 `<keyboard>` 等标签）。\n'
+    '- `mood` (string | null)：若本轮对话引起你的心情变化，填一个简短中文心情词（如“开心”“好奇”“无语”），没变化填 null。\n'
+    '- `affection_delta` (integer | null)：本次互动的好感度变化（-3 ~ +3），普通聊天填 0 或 1。\n'
+    '- `keyboard` (array | null)：极少数确实需要快捷选项时填 `[[{"label": "按钮文字", "data": "点击发送内容"}]]`，**日常聊天请一律填 `[]` 或 `null`，切勿滥用**。\n'
+    '- `next_greet_minutes` (integer | null)：仅当需要调整或安排下次主动打招呼时间时填 60~2880 的整数，否则填 null。'
+)
+
+
+def parse_structured_chat_response(raw_text: str) -> dict[str, Any] | None:
+    """解析模型返回的结构化 JSON 对话结果；若不是合法 JSON 对象则返回 None"""
+    if not raw_text:
+        return None
+    s = str(raw_text).strip()
+    # 剥离可能的 ```json ... ``` 代码块包装
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, flags=re.IGNORECASE | re.DOTALL)
+    candidate = fence_match.group(1).strip() if fence_match else s
+
+    if not candidate.startswith("{"):
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            candidate = candidate[start : end + 1]
+        else:
+            return None
+
+    try:
+        data = json.loads(candidate)
+    except Exception:
+        return None
+
+    if not isinstance(data, dict) or not isinstance(data.get("reply"), str):
+        return None
+
+    reply = sanitize_reply(data.get("reply") or "")
+    mood_raw = data.get("mood")
+    mood = str(mood_raw).strip()[:20] if isinstance(mood_raw, str) and mood_raw.strip() else None
+
+    aff_delta = None
+    if data.get("affection_delta") is not None:
+        try:
+            aff_delta = max(-3, min(3, int(data["affection_delta"])))
+        except (ValueError, TypeError):
+            aff_delta = None
+
+    next_greet = None
+    if data.get("next_greet_minutes") is not None:
+        try:
+            next_greet = int(data["next_greet_minutes"])
+        except (ValueError, TypeError):
+            next_greet = None
+
+    kb_raw = data.get("keyboard")
+    keyboard = kb_raw if isinstance(kb_raw, list) and kb_raw else None
+
+    return {
+        "reply": reply,
+        "mood": mood,
+        "affection_delta": aff_delta,
+        "keyboard": keyboard,
+        "next_greet_minutes": next_greet,
+    }
+
+
+def extract_grounding_info(response: Any) -> dict[str, Any] | None:
+    """从响应对象中提取联网搜索（Google Search Grounding）的检索词与来源"""
+    try:
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return None
+        gm = getattr(candidates[0], "grounding_metadata", None)
+        if not gm:
+            return None
+
+        queries = list(getattr(gm, "web_search_queries", None) or [])
+        sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        chunks = getattr(gm, "grounding_chunks", None) or []
+        for ch in chunks:
+            web = getattr(ch, "web", None)
+            if not web:
+                continue
+            url = str(getattr(web, "uri", None) or getattr(web, "url", None) or "").strip()
+            title = str(getattr(web, "title", None) or "").strip()
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                sources.append({"title": title or url, "url": url})
+
+        if not queries and not sources:
+            return None
+        return {"queries": queries, "sources": sources[:5]}
+    except Exception:
+        return None
 
 
 def format_current_time_context(now: datetime | None = None) -> str:
@@ -385,6 +525,8 @@ def build_system_instruction(
     affection: int = 50,
     affection_label: str = "熟悉",
     forced_scene: str = "",
+    structured_output: bool = False,
+    enable_search: bool = False,
 ) -> str:
     """结合自定义人设、角色名、当前时间、心情/好感度、强制/自由场景、群聊/私聊规则、历史事件摘要与长期记忆构建系统提示词"""
     cfg = persona_cfg or {}
@@ -435,6 +577,12 @@ def build_system_instruction(
         lines.append(f"【你记住的长期记忆】\n{mem_text}")
 
     lines.append(IDENTITY_GUARD_PROMPT)
+    if enable_search:
+        lines.append(
+            "【联网搜索能力】你已开启实时联网搜索功能。当用户询问实时新闻、天气、最新版本、近期事件或你不确定的外部事实时，请主动借助搜索结果给出准确回答，并用自然口吻表述。"
+        )
+    if structured_output:
+        lines.append(STRUCTURED_OUTPUT_PROMPT)
     return "\n".join(lines)
 
 
@@ -583,6 +731,7 @@ def call_gemini(
     system_instruction: str | None = None,
     return_detail: bool = False,
     thinking_level: str | None = None,
+    enable_search: bool = False,
 ) -> str | dict[str, Any] | None:
     """调用模型并返回生成文本。
 
@@ -593,13 +742,14 @@ def call_gemini(
     :param system_instruction: 可选系统提示词
     :param return_detail: 若为 True，返回包含 ok/text/usage/error_type 的字典；默认 False 保持向后兼容返回 str | None
     :param thinking_level: 可选思考强度（default/off/minimal/low/medium/high）
+    :param enable_search: 是否启用联网搜索（Google Search Grounding）
     """
     global LAST_USAGE
     try:
         effective_model = resolve_model_id(model)
         thinking_cfg, _ = build_thinking_config(effective_model, thinking_level)
         _logger.info(
-            f"[call_gemini] 开始请求 | model={effective_model} | thinking={thinking_level or 'default'} | prompt_len={len(prompt or '')}"
+            f"[call_gemini] 开始请求 | model={effective_model} | thinking={thinking_level or 'default'} | search={enable_search} | prompt_len={len(prompt or '')}"
         )
         client = _build_client(api_key=api_key, proxy_url=proxy_url)
         cfg_kwargs: dict[str, Any] = {}
@@ -607,6 +757,8 @@ def call_gemini(
             cfg_kwargs["system_instruction"] = system_instruction
         if thinking_cfg is not None:
             cfg_kwargs["thinking_config"] = thinking_cfg
+        if enable_search and hasattr(types, "GoogleSearch"):
+            cfg_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
         config = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
 
         try:
@@ -616,7 +768,8 @@ def call_gemini(
                 config=config,
             )
         except Exception as first_err:
-            if thinking_cfg is not None and "thinking" in str(first_err).lower():
+            err_l = str(first_err).lower()
+            if thinking_cfg is not None and "thinking" in err_l:
                 _logger.warning(
                     f"[call_gemini] 模型 {effective_model} 不支持当前 thinking_config，回退默认配置重试: {first_err}"
                 )
@@ -627,21 +780,34 @@ def call_gemini(
                     contents=prompt,
                     config=fallback_cfg,
                 )
+            elif "tools" in cfg_kwargs and any(k in err_l for k in ("search", "tool", "grounding")):
+                _logger.warning(
+                    f"[call_gemini] 模型 {effective_model} 不支持联网搜索，回退关闭搜索重试: {first_err}"
+                )
+                cfg_kwargs.pop("tools", None)
+                fallback_cfg = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
+                response = client.models.generate_content(
+                    model=effective_model,
+                    contents=prompt,
+                    config=fallback_cfg,
+                )
             else:
                 raise
         usage = extract_usage(response)
+        grounding = extract_grounding_info(response)
         if usage is not None:
             LAST_USAGE = usage
 
         text = sanitize_reply(getattr(response, "text", "") or "")
         _logger.info(
-            f"[call_gemini] 请求成功 | reply_len={len(text)} | usage={format_usage_text(usage)}"
+            f"[call_gemini] 请求成功 | reply_len={len(text)} | search_used={bool(grounding)} | usage={format_usage_text(usage)}"
         )
         if return_detail:
             return {
                 "ok": True,
                 "text": text,
                 "usage": usage,
+                "grounding": grounding,
                 "error_type": None,
                 "error_message": None,
             }
@@ -662,7 +828,7 @@ def call_gemini(
 
 
 def chat_gemini(
-    messages: list[dict[str, str]] | str,
+    messages: list[dict[str, Any]] | str,
     system_instruction: str = "",
     api_key: str = API_KEY,
     proxy_url: str = PROXY_URL,
@@ -670,14 +836,17 @@ def chat_gemini(
     temperature: float = 0.85,
     max_output_tokens: int = 1024,
     thinking_level: str | None = None,
+    enable_search: bool = False,
+    structured_output: bool = False,
 ) -> dict[str, Any]:
-    """多轮聊天接口，支持上下文历史、自定义人设系统提示词、思考强度配置、单次 token 统计与额度上限异常处理。"""
+    """多轮聊天接口，支持上下文历史、多模态图片输入、联网搜索、结构化 JSON 输出、思考强度配置与单次 token 统计。"""
     global LAST_USAGE
     try:
         client = _build_client(api_key=api_key, proxy_url=proxy_url)
         effective_model = resolve_model_id(model)
 
         contents: list[types.Content] = []
+        image_part_count = 0
         if isinstance(messages, str):
             contents.append(
                 types.Content(role="user", parts=[types.Part.from_text(text=messages)])
@@ -685,34 +854,47 @@ def chat_gemini(
         else:
             for msg in messages:
                 text_val = (msg.get("content") or "").strip()
-                if not text_val:
+                msg_images = msg.get("images") or []
+                parts: list[types.Part] = []
+                if text_val:
+                    parts.append(types.Part.from_text(text=text_val))
+                for img in msg_images:
+                    if not isinstance(img, dict):
+                        continue
+                    img_bytes = img.get("bytes")
+                    mime_type = str(img.get("mime_type") or "image/jpeg").strip() or "image/jpeg"
+                    if isinstance(img_bytes, (bytes, bytearray)) and img_bytes:
+                        parts.append(
+                            types.Part.from_bytes(data=bytes(img_bytes), mime_type=mime_type)
+                        )
+                        image_part_count += 1
+                if not parts:
                     continue
                 raw_role = (msg.get("role") or "user").lower()
                 role = "model" if raw_role in ("assistant", "model", "bot") else "user"
                 if contents and contents[-1].role == role:
-                    contents[-1].parts.append(types.Part.from_text(text=text_val))
+                    contents[-1].parts.extend(parts)
                 else:
-                    contents.append(
-                        types.Content(
-                            role=role,
-                            parts=[types.Part.from_text(text=text_val)],
-                        )
-                    )
+                    contents.append(types.Content(role=role, parts=parts))
 
         if not contents:
             return {
                 "ok": False,
                 "text": "你想和我聊点什么呀？",
                 "usage": None,
+                "structured": None,
+                "grounding": None,
                 "error_type": "empty_input",
                 "error_message": "empty contents",
             }
 
         thinking_cfg, min_out_tokens = build_thinking_config(effective_model, thinking_level)
-        effective_max_tokens = max(max_output_tokens, min_out_tokens)
+        # 结构化 JSON 输出包含额外字段包装，适当保证输出上限避免截断 JSON
+        base_max_tokens = max(max_output_tokens, 1536) if structured_output else max_output_tokens
+        effective_max_tokens = max(base_max_tokens, min_out_tokens)
 
         _logger.info(
-            f"[chat_gemini] 发送对话请求 | model={effective_model} | thinking={thinking_level or 'default'} | turns={len(contents)} | sys_len={len(system_instruction or '')}"
+            f"[chat_gemini] 发送对话请求 | model={effective_model} | thinking={thinking_level or 'default'} | search={enable_search} | struct={structured_output} | images={image_part_count} | turns={len(contents)} | sys_len={len(system_instruction or '')}"
         )
 
         cfg_kwargs: dict[str, Any] = {
@@ -722,52 +904,82 @@ def chat_gemini(
         }
         if thinking_cfg is not None:
             cfg_kwargs["thinking_config"] = thinking_cfg
-        config = types.GenerateContentConfig(**cfg_kwargs)
+        if enable_search and hasattr(types, "GoogleSearch"):
+            cfg_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+        if structured_output:
+            cfg_kwargs["response_mime_type"] = "application/json"
+            cfg_kwargs["response_schema"] = CHAT_RESPONSE_SCHEMA
 
-        try:
-            response = client.models.generate_content(
-                model=effective_model,
-                contents=contents,
-                config=config,
-            )
-        except Exception as first_err:
-            if thinking_cfg is not None and "thinking" in str(first_err).lower():
-                _logger.warning(
-                    f"[chat_gemini] 模型 {effective_model} 不支持当前 thinking_config，回退默认配置重试: {first_err}"
-                )
-                cfg_kwargs.pop("thinking_config", None)
-                cfg_kwargs["max_output_tokens"] = max_output_tokens
+        # 兼容性自适应重试：某些模型不支持 thinking_config、response_schema+search 同时开启或 google_search
+        response = None
+        for attempt in range(4):
+            try:
                 response = client.models.generate_content(
                     model=effective_model,
                     contents=contents,
                     config=types.GenerateContentConfig(**cfg_kwargs),
                 )
-            else:
+                break
+            except Exception as req_err:
+                err_l = str(req_err).lower()
+                if "thinking_config" in cfg_kwargs and "thinking" in err_l:
+                    _logger.warning(
+                        f"[chat_gemini] 模型 {effective_model} 不支持当前 thinking_config，回退重试: {req_err}"
+                    )
+                    cfg_kwargs.pop("thinking_config", None)
+                    cfg_kwargs["max_output_tokens"] = base_max_tokens
+                    continue
+                if "response_mime_type" in cfg_kwargs and any(
+                    k in err_l for k in ("mime", "schema", "json", "tool", "unsupported")
+                ):
+                    _logger.warning(
+                        f"[chat_gemini] 模型 {effective_model} 不支持当前 response_schema/组合配置，降级为提示词 JSON 模式重试: {req_err}"
+                    )
+                    cfg_kwargs.pop("response_mime_type", None)
+                    cfg_kwargs.pop("response_schema", None)
+                    continue
+                if "tools" in cfg_kwargs and any(k in err_l for k in ("search", "tool", "grounding")):
+                    _logger.warning(
+                        f"[chat_gemini] 模型 {effective_model} 不支持联网搜索，回退关闭搜索重试: {req_err}"
+                    )
+                    cfg_kwargs.pop("tools", None)
+                    continue
                 raise
 
         usage = extract_usage(response)
+        grounding = extract_grounding_info(response)
         if usage is not None:
             LAST_USAGE = usage
 
-        reply_text = sanitize_reply(getattr(response, "text", "") or "")
+        raw_text = (getattr(response, "text", "") or "").strip()
+        structured_data = parse_structured_chat_response(raw_text) if structured_output else None
+        if structured_data and structured_data.get("reply"):
+            reply_text = structured_data["reply"]
+        else:
+            reply_text = sanitize_reply(raw_text)
+
         if not reply_text:
             _logger.warning("[chat_gemini] 模型返回空内容，疑似触发对话限制")
             return {
                 "ok": False,
                 "text": "这个话题触发了对话限制或暂时未能生成回复，可以换个说法或点下方重试/切换线路~",
                 "usage": usage,
+                "structured": None,
+                "grounding": grounding,
                 "error_type": "dialog_restricted",
                 "error_message": "empty_or_blocked_response",
             }
 
         _logger.info(
-            f"[chat_gemini] 对话成功 | reply_len={len(reply_text)} | usage={format_usage_text(usage)}"
+            f"[chat_gemini] 对话成功 | reply_len={len(reply_text)} | struct_parsed={bool(structured_data)} | search_used={bool(grounding)} | usage={format_usage_text(usage)}"
         )
 
         return {
             "ok": True,
             "text": reply_text,
             "usage": usage,
+            "structured": structured_data,
+            "grounding": grounding,
             "error_type": None,
             "error_message": None,
         }
@@ -779,6 +991,8 @@ def chat_gemini(
             "ok": False,
             "text": friendly_msg,
             "usage": None,
+            "structured": None,
+            "grounding": None,
             "error_type": err_type,
             "error_message": str(e),
         }

@@ -637,22 +637,82 @@ class MyClient(botpy.Client):
         msg_seq = res.get("msg_seq", None)
 
         if msg_type == 2:
-            if is_c2c:
-                await self.send_c2c_markdown_by_content(
-                    user_openid=target_id,
-                    content=reply_content,
-                    msg_id=msg_id,
-                    keyboard=res.get("keyboard"),
-                    msg_seq=msg_seq,
-                )
-            else:
-                await self.send_group_markdown_by_content(
-                    group_openid=target_id,
-                    content=reply_content,
-                    msg_id=msg_id,
-                    keyboard=res.get("keyboard"),
-                    msg_seq=msg_seq,
-                )
+            kb = res.get("keyboard")
+            try:
+                if is_c2c:
+                    await self.send_c2c_markdown_by_content(
+                        user_openid=target_id,
+                        content=reply_content,
+                        msg_id=msg_id,
+                        keyboard=kb,
+                        msg_seq=msg_seq,
+                    )
+                else:
+                    await self.send_group_markdown_by_content(
+                        group_openid=target_id,
+                        content=reply_content,
+                        msg_id=msg_id,
+                        keyboard=kb,
+                        msg_seq=msg_seq,
+                    )
+            except Exception as md_err:
+                if kb:
+                    logging.warning(
+                        f"⚠️ [send_reply] 带 keyboard 的 Markdown 发送失败，自动降级为无 keyboard 发送: {md_err}"
+                    )
+                    try:
+                        if is_c2c:
+                            await self.send_c2c_markdown_by_content(
+                                user_openid=target_id,
+                                content=reply_content,
+                                msg_id=msg_id,
+                                keyboard=None,
+                                msg_seq=msg_seq,
+                            )
+                        else:
+                            await self.send_group_markdown_by_content(
+                                group_openid=target_id,
+                                content=reply_content,
+                                msg_id=msg_id,
+                                keyboard=None,
+                                msg_seq=msg_seq,
+                            )
+                    except Exception as md_err2:
+                        logging.warning(
+                            f"⚠️ [send_reply] 无 keyboard Markdown 仍失败，降级为纯文本发送: {md_err2}"
+                        )
+                        if is_c2c:
+                            await self.send_c2c_text(
+                                user_openid=target_id,
+                                content=reply_content,
+                                msg_id=msg_id,
+                                msg_seq=msg_seq,
+                            )
+                        else:
+                            await self.send_group_text(
+                                group_openid=target_id,
+                                content=reply_content,
+                                msg_id=msg_id,
+                                msg_seq=msg_seq,
+                            )
+                else:
+                    logging.warning(
+                        f"⚠️ [send_reply] Markdown 发送失败，降级为纯文本发送: {md_err}"
+                    )
+                    if is_c2c:
+                        await self.send_c2c_text(
+                            user_openid=target_id,
+                            content=reply_content,
+                            msg_id=msg_id,
+                            msg_seq=msg_seq,
+                        )
+                    else:
+                        await self.send_group_text(
+                            group_openid=target_id,
+                            content=reply_content,
+                            msg_id=msg_id,
+                            msg_seq=msg_seq,
+                        )
         elif msg_type == 7:
             if is_c2c:
                 await self.send_c2c_image(
@@ -980,8 +1040,9 @@ class MyClient(botpy.Client):
         group_id: str = "",
         is_c2c: bool = False,
         sender_nickname: str = "",
+        images: list | None = None,
     ):
-        """非指令消息在 chat 模式下过滤表情与不可查看占位消息，并在 5s 内合并多条消息后一起转发给聊天模块"""
+        """非指令消息在 chat 模式下过滤表情与不可查看占位消息，并在等待窗口内合并多条消息（含多模态图片）后一起转发给聊天模块"""
         if not content or not self.data_mgr.is_system_active():
             return
 
@@ -1010,6 +1071,8 @@ class MyClient(botpy.Client):
             "sender_nickname": sender_nickname,
             "text": clean_content,
         }
+        if images:
+            msg_item["images"] = list(images)
         if buf:
             old_task = buf.get("task")
             if old_task and not old_task.done():
@@ -1395,6 +1458,50 @@ class MyClient(botpy.Client):
             "summary_text": " ".join(summary_parts).strip(),
         }
 
+    async def _process_chat_images(
+        self,
+        extras: dict,
+        sender_openid: str,
+        group_id: str = "",
+        is_c2c: bool = False,
+    ) -> tuple[str, list]:
+        """在 chat 模式下处理图片附件：开启识图时下载并缓存图片供多模态模型直接查看；关闭或下载失败时仍保留图片占位记录纳入上下文"""
+        images = extras.get("images") or []
+        if not images or not self.data_mgr.is_system_active():
+            return "", []
+
+        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+        if not chat_sys:
+            return "", []
+
+        if not chat_sys.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
+            return "", []
+
+        img_count = len(images)
+        img_label = "一张图片" if img_count == 1 else f"{img_count} 张图片"
+
+        if not chat_sys.is_image_ocr_enabled():
+            logging.info(
+                f"[ChatVision] OP 图像识别开关已关闭，不传图片字节但保留占位记录 | count={img_count} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+            )
+            return f"[发送了{img_label}]", []
+
+        logging.info(
+            f"[ChatVision] 开始下载图片供多模态模型直接输入 | count={img_count} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+        )
+        saved_imgs = await asyncio.to_thread(
+            chat_sys.download_and_cache_images,
+            images,
+            sender_openid,
+            group_id,
+            is_c2c,
+        )
+        if not saved_imgs:
+            logging.info("[ChatVision] 图片下载失败或无有效 URL，保留图片占位记录纳入上下文")
+            return f"[发送了{img_label}]", []
+
+        return f"[发送了{img_label}]", saved_imgs
+
     async def _process_chat_image_ocr(
         self,
         extras: dict,
@@ -1402,40 +1509,11 @@ class MyClient(botpy.Client):
         group_id: str = "",
         is_c2c: bool = False,
     ) -> str:
-        """在 chat 模式下处理图片附件：开启 OCR 时识别文字并去乱码；无文字/空图片或关闭 OCR 时仍返回图片占位说明以纳入上下文"""
-        images = extras.get("images") or []
-        if not images or not self.data_mgr.is_system_active():
-            return ""
-
-        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
-        if not chat_sys:
-            return ""
-
-        if not chat_sys.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
-            return ""
-
-        img_count = len(images)
-        img_label = "一张图片" if img_count == 1 else f"{img_count} 张图片"
-
-        if not chat_sys.is_image_ocr_enabled():
-            logging.info(
-                f"[ChatOCR] OP 图像识别开关已关闭，跳过 OCR 但保留图片记录 | count={img_count} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
-            )
-            return f"[发送了{img_label}]"
-
-        image_urls = [img["url"] for img in images if img.get("url")]
-        if not image_urls:
-            return f"[发送了{img_label}（无文字内容）]"
-
-        logging.info(
-            f"[ChatOCR] 开始识别聊天图片文字 | count={len(image_urls)} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+        """向后兼容封装：返回图片上下文说明文本"""
+        note, _ = await self._process_chat_images(
+            extras, sender_openid, group_id=group_id, is_c2c=is_c2c
         )
-        ocr_text = await asyncio.to_thread(chat_sys.ocr_image_urls, image_urls)
-        if not ocr_text:
-            logging.info("[ChatOCR] 图片未识别到有效文字（空图片/已去乱码），仍纳入聊天上下文")
-            return f"[发送了{img_label}（无文字内容）]"
-
-        return f"[图片识别文字]: {ocr_text}"
+        return note
 
     # =========================================================================
     # 6. 事件接收与回调处理 (群消息 & 私聊消息)
@@ -1546,12 +1624,12 @@ class MyClient(botpy.Client):
                 except Exception as e:
                     logging.error(f"指令回复失败: {e}")
         else:
-            ocr_block = await self._process_chat_image_ocr(
+            img_note, saved_imgs = await self._process_chat_images(
                 extras, sender_openid, group_id=group_id, is_c2c=False
             )
-            if ocr_block:
+            if img_note:
                 self.data_mgr.append_group_message(
-                    group_id=group_id, user_id=sender_openid, content=ocr_block, role="user"
+                    group_id=group_id, user_id=sender_openid, content=img_note, role="user"
                 )
 
             raw_chat_text = "" if unviewable else content
@@ -1577,8 +1655,8 @@ class MyClient(botpy.Client):
                     payload_parts.append("（提示：本条消息明确 @ 了你）")
 
                 payload_parts.append(rewritten_text)
-                if ocr_block:
-                    payload_parts.append(ocr_block)
+                if img_note:
+                    payload_parts.append(img_note)
 
                 chat_payload = "\n".join(payload_parts)
                 await self._handle_chat_message(
@@ -1588,18 +1666,20 @@ class MyClient(botpy.Client):
                     group_id=group_id,
                     is_c2c=False,
                     sender_nickname=sender_nick,
+                    images=saved_imgs,
                 )
-            elif ocr_block:
-                # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
+            elif img_note:
+                # 纯图片消息：不直接唤起回复，静默缓存图片并加载到 chat 聊天记录中，供后续对话直接多模态查看
                 chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
                 if chat_sys:
                     await asyncio.to_thread(
                         chat_sys.append_passive_history,
-                        ocr_block,
+                        img_note,
                         sender_openid,
                         group_id,
                         False,
                         sender_nick,
+                        saved_imgs,
                     )
         self.save_bot_stats()
 
@@ -1697,12 +1777,12 @@ class MyClient(botpy.Client):
                 except Exception as e:
                     logging.error(f"单聊指令回复失败: {e}")
         else:
-            ocr_block = await self._process_chat_image_ocr(
+            img_note, saved_imgs = await self._process_chat_images(
                 extras, sender_openid, group_id="", is_c2c=True
             )
-            if ocr_block:
+            if img_note:
                 self.data_mgr.append_c2c_message(
-                    user_id=sender_openid, content=ocr_block, role="user"
+                    user_id=sender_openid, content=img_note, role="user"
                 )
 
             clean_chat_text = "" if unviewable else strip_qq_faces(content)
@@ -1712,8 +1792,8 @@ class MyClient(botpy.Client):
                 if quote_ctx:
                     payload_parts.append(quote_ctx)
                 payload_parts.append(content)
-                if ocr_block:
-                    payload_parts.append(ocr_block)
+                if img_note:
+                    payload_parts.append(img_note)
                 chat_payload = "\n".join(payload_parts)
                 await self._handle_chat_message(
                     chat_payload,
@@ -1722,18 +1802,20 @@ class MyClient(botpy.Client):
                     group_id="",
                     is_c2c=True,
                     sender_nickname=sender_nick,
+                    images=saved_imgs,
                 )
-            elif ocr_block:
-                # 纯图片消息：不直接唤起回复，静默加载到 chat 聊天记录中
+            elif img_note:
+                # 纯图片消息：不直接唤起回复，静默缓存图片并加载到 chat 聊天记录中，供后续对话直接多模态查看
                 chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
                 if chat_sys:
                     await asyncio.to_thread(
                         chat_sys.append_passive_history,
-                        ocr_block,
+                        img_note,
                         sender_openid,
                         "",
                         True,
                         sender_nick,
+                        saved_imgs,
                     )
         self.save_bot_stats()
 
