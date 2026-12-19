@@ -94,6 +94,22 @@
                 "icon": "fa-solid fa-code"
             },
             {
+                "title": "GitStats",
+                "tag": "git",
+                "description": "Git历史提交统计与单次提交排行",
+                "url": "/main/gitstats.html",
+                "code": "/main/gitstats.html",
+                "icon": "fa-solid fa-chart-column"
+            },
+            {
+                "title": "GitWorkbench",
+                "tag": "git",
+                "description": "Git工作台与提交信息编辑",
+                "url": "/main/gitworkbench.html",
+                "code": "/main/gitworkbench.html",
+                "icon": "fa-solid fa-code-branch"
+            },
+            {
                 "title": "Icontest",
                 "tag": "icon",
                 "description": "Font Awesome 图标检索与复制",

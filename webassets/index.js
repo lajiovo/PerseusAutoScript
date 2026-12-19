@@ -1128,3 +1128,55 @@ async function resetCustomIndex() {
         showToast('重置请求失败');
     }
 }
+
+async function mergeDefaultCustomIndex() {
+    let baseData = editorDraftSections;
+    if (editorMode === 'json') {
+        const textarea = document.getElementById('customJsonTextarea');
+        try {
+            const parsed = JSON.parse(textarea.value);
+            if (Array.isArray(parsed)) {
+                baseData = parsed;
+            }
+        } catch (e) {
+            showToast('当前 JSON 格式有误，请先修正后再增量读取');
+            return;
+        }
+    }
+
+    try {
+        const res = await fetch('/main/custom/index/merge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: baseData, save: false })
+        });
+        const json = await res.json();
+        if (!res.ok || json.status !== 'ok') {
+            showToast(json.message || '增量读取失败');
+            return;
+        }
+
+        editorDraftSections = JSON.parse(JSON.stringify(json.data || []));
+        if (editorSelectedSectionIdx >= editorDraftSections.length) {
+            editorSelectedSectionIdx = Math.max(0, editorDraftSections.length - 1);
+        }
+
+        if (editorMode === 'json') {
+            const textarea = document.getElementById('customJsonTextarea');
+            if (textarea) textarea.value = JSON.stringify(editorDraftSections, null, 4);
+        } else {
+            renderEditorSections();
+        }
+        renderCustomPreview(editorDraftSections);
+
+        const stats = json.stats || {};
+        if ((stats.added_sections || 0) > 0 || (stats.added_cards || 0) > 0) {
+            showToast(`增量读取完成：新增 ${stats.added_sections || 0} 个区域、${stats.added_cards || 0} 张卡片（请点击保存并应用）`);
+        } else {
+            showToast('当前配置已包含默认文件中的所有内容，无需新增');
+        }
+    } catch (e) {
+        console.error('增量读取默认配置失败:', e);
+        showToast('增量读取请求失败，请检查后端服务');
+    }
+}
