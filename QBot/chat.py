@@ -550,6 +550,7 @@ class ChatSystem:
             "affection": DEFAULT_AFFECTION,
             "forced_scene": "",
             "model": "default",
+            "thinking_level": "default",
             "pending_retry": None,
             "greeting_enabled": True,
             "next_greet_at": 0.0,
@@ -599,6 +600,8 @@ class ChatSystem:
                             session["forced_scene"] = ""
                         if not str(session.get("model") or "").strip():
                             session["model"] = "default"
+                        if not zGemini.normalize_thinking_level(session.get("thinking_level")):
+                            session["thinking_level"] = "default"
                         if "greeting_enabled" not in session:
                             session["greeting_enabled"] = True
                         for ts_key in ("next_greet_at", "last_greet_at", "last_user_active_at"):
@@ -1081,6 +1084,7 @@ class ChatSystem:
         cur_affection = max(0, min(100, int(session.get("affection", DEFAULT_AFFECTION))))
         cur_scene = str(session.get("forced_scene") or "")
         effective_model = zGemini.resolve_model_id(session.get("model"))
+        cur_thinking = zGemini.normalize_thinking_level(session.get("thinking_level")) or "default"
         system_instruction = zGemini.build_system_instruction(
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
@@ -1094,13 +1098,14 @@ class ChatSystem:
         )
 
         _logger.info(
-            f"[ChatSystem] 发起对话 | session={skey} | model={session.get('model', 'default')} | batch_size={len(raw_items) or 1} | history_len={len(history)} | mood={cur_mood} | affection={cur_affection} | scene={cur_scene or '自由'} | input_len={len(user_content)}"
+            f"[ChatSystem] 发起对话 | session={skey} | model={effective_model} | thinking={cur_thinking} | batch_size={len(raw_items) or 1} | history_len={len(history)} | mood={cur_mood} | affection={cur_affection} | scene={cur_scene or '自由'} | input_len={len(user_content)}"
         )
 
         result = zGemini.chat_gemini(
             messages=messages_for_api,
             system_instruction=system_instruction,
             model=effective_model,
+            thinking_level=cur_thinking,
         )
 
         if result.get("ok"):
@@ -1265,6 +1270,7 @@ class ChatSystem:
         cur_affection = max(0, min(100, int(session.get("affection", DEFAULT_AFFECTION))))
         cur_scene = str(session.get("forced_scene") or "")
         effective_model = zGemini.resolve_model_id(session.get("model"))
+        cur_thinking = zGemini.normalize_thinking_level(session.get("thinking_level")) or "default"
         system_instruction = zGemini.build_system_instruction(
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
@@ -1277,11 +1283,14 @@ class ChatSystem:
             forced_scene=cur_scene,
         )
 
-        _logger.info(f"[ChatGreet] 触发主动打招呼请求 | session={session_key} | model={session.get('model', 'default')}")
+        _logger.info(
+            f"[ChatGreet] 触发主动打招呼请求 | session={session_key} | model={effective_model} | thinking={cur_thinking}"
+        )
         result = zGemini.chat_gemini(
             messages=recent_for_api,
             system_instruction=system_instruction,
             model=effective_model,
+            thinking_level=cur_thinking,
         )
 
         if not result.get("ok"):
@@ -1598,9 +1607,13 @@ class ChatSystem:
                 return res
             return res.get("text", "") if isinstance(res, dict) else str(res)
 
-        # 10.9 #chat model / #chat 模型（切换底层模型线路）
+        # 10.9 #chat model / #chat 模型（列出与切换可用模型，默认 MODEL）
         if sub in ("model", "models", "模型", "线路"):
             return self._handle_model_cmd(parts[2:], skey, session)
+
+        # 10.95 #chat think / #chat 思考（切换思考强度）
+        if sub in ("think", "thinking", "effort", "思考", "思考强度"):
+            return self._handle_thinking_cmd(parts[2:], skey, session)
 
         # 10.10 #chat greet / #chat 打招呼（主动打招呼开关与状态）
         if sub in ("greet", "greeting", "打招呼", "问候"):
@@ -1687,6 +1700,7 @@ class ChatSystem:
         cur_aff = int(session.get("affection", DEFAULT_AFFECTION))
         cur_scene = session.get("forced_scene") or "自由/灵活日常"
         cur_model = zGemini.get_model_display_name(session.get("model"))
+        cur_thinking = zGemini.get_thinking_display_name(session.get("thinking_level"))
         greet_on = bool(session.get("greeting_enabled", True))
         next_greet_at = float(session.get("next_greet_at", 0.0) or 0.0)
         greet_str = (
@@ -1700,7 +1714,8 @@ class ChatSystem:
             f"• 聊天开关：{mode_badge}\n"
             f"• 权限状态：{perm_badge}\n"
             f"• 角色名字：**{persona.get('name', '小肥鱼')}** ({custom_flag})\n"
-            f"• 当前线路：`{cur_model}`（`#chat model` 切换）\n"
+            f"• 当前模型：`{cur_model}`（`#chat model` 切换）\n"
+            f"• 思考强度：`{cur_thinking}`（`#chat think` 切换）\n"
             f"• 心情与好感：`{cur_mood}` | 好感度 `{cur_aff}/100` ({affection_to_label(cur_aff)})\n"
             f"• 当前场景：`{cur_scene}`\n"
             f"• 主动打招呼：{greet_str}\n"
@@ -1712,8 +1727,8 @@ class ChatSystem:
         )
         toggle_btn = ("🛑停止聊天", "#chat stop") if active else ("🚀开启聊天", "#chat start")
         kb = [
-            [toggle_btn, ("🔀切换模型", "#chat model list"), ("🗜️手动压缩", "#chat compress")],
-            [("🎭人设管理", "#chat persona list"), ("👋主动打招呼", "#chat greet"), ("❓帮助", "#chat help")],
+            [toggle_btn, ("🔀切换模型", "#chat model list"), ("🧠思考强度", "#chat think")],
+            [("🗜️手动压缩", "#chat compress"), ("🎭人设管理", "#chat persona list"), ("❓帮助", "#chat help")],
         ]
         return _format_md(content, kb)
 
@@ -1721,53 +1736,161 @@ class ChatSystem:
         self, m_args: list[str], skey: str, session: dict
     ) -> dict:
         action = m_args[0].lower() if m_args else "list"
-        cur_key = str(session.get("model") or "default")
-        has_pending = bool(isinstance(session.get("pending_retry"), dict) and session["pending_retry"].get("user_content"))
+        cur_resolved = zGemini.resolve_model_id(session.get("model"))
+        cur_thinking = zGemini.get_thinking_display_name(session.get("thinking_level"))
+        has_pending = bool(
+            isinstance(session.get("pending_retry"), dict)
+            and session["pending_retry"].get("user_content")
+        )
 
-        if action in ("list", "ls", "列表", "status"):
+        # 快捷入口：#chat model think <强度>
+        if action in ("think", "thinking", "effort", "思考"):
+            return self._handle_thinking_cmd(m_args[1:], skey, session)
+
+        if action in ("list", "ls", "列表", "status", "refresh", "刷新"):
+            force_refresh = action in ("refresh", "刷新")
+            info = zGemini.list_available_models(force_refresh=force_refresh)
+            models = info.get("models") or zGemini.get_fallback_models()
+            from_api = bool(info.get("from_api", False))
+            source_tag = "实时 API 列表" if from_api else "内置可用列表"
+
             lines = [
-                "🔀 **【对话模型线路切换】**",
-                f"• 当前线路：`{zGemini.get_model_display_name(cur_key)}`",
+                f"🔀 **【可用模型列表（{source_tag}）】**",
+                f"• 当前模型：`{zGemini.get_model_display_name(session.get('model'))}`",
+                f"• 默认 MODEL：`{zGemini.DEFAULT_MODEL}`",
+                f"• 思考强度：`{cur_thinking}`（`#chat think` 设置）",
                 "-----------------------------------",
             ]
-            btns = []
-            for key, info in zGemini.MODEL_PRESETS.items():
-                mark = " ✅" if cur_key.lower() == key else ""
-                lines.append(f"• `{key}` - **{info['label']}**（{info['desc']}）{mark}")
-                btns.append((info["label"], f"#chat model use {key}"))
-            lines.append("\n💡 发送 `#chat model use <预设名>` 或 `#chat model set <自定义模型ID>` 切换")
-            kb = [btns[:3]]
-            if len(btns) > 3:
-                kb.append(btns[3:6])
+            max_show = 20
+            shown_models = models[:max_show]
+            for idx, mid in enumerate(shown_models, start=1):
+                tags = []
+                if mid == zGemini.DEFAULT_MODEL:
+                    tags.append("默认")
+                if mid == cur_resolved:
+                    tags.append("✅")
+                suffix = f" ({' '.join(tags)})" if tags else ""
+                lines.append(f"{idx}. `{mid}`{suffix}")
+            if len(models) > max_show:
+                lines.append(f"… 共 {len(models)} 个可用模型，其余可直接输入完整模型 ID 切换")
+
+            lines.append(
+                "\n💡 发送 `#chat model <模型ID或序号>`、`#chat model default` 恢复默认，或 `#chat model refresh` 刷新列表"
+            )
+
+            # 快捷按钮（前 4 个模型 + 刷新/思考强度）
+            quick_btns = []
+            for mid in shown_models[:4]:
+                short_label = mid.replace("gemini-", "")
+                if len(short_label) > 16:
+                    short_label = short_label[:15] + "…"
+                quick_btns.append((short_label, f"#chat model use {mid}"))
+            kb = []
+            if quick_btns:
+                kb.append(quick_btns[:2])
+                if len(quick_btns) > 2:
+                    kb.append(quick_btns[2:4])
+            ctrl_row = [("🔄刷新列表", "#chat model refresh"), ("🧠思考强度", "#chat think")]
             if has_pending:
-                kb.append([("🔄重试上次消息", "#chat retry"), ("📊聊天状态", "#chat status")])
+                ctrl_row.insert(0, ("🔄重试上次消息", "#chat retry"))
+            kb.append(ctrl_row)
             return _format_md("\n".join(lines), kb)
 
+        if action in ("default", "reset", "恢复默认", "默认"):
+            session["model"] = "default"
+            session["quota_cooldown_until"] = 0
+            self._save_session(skey, session)
+            disp = zGemini.get_model_display_name(session["model"])
+            _logger.info(f"[ChatSystem] 恢复默认模型 | session={skey} | model={zGemini.DEFAULT_MODEL}")
+            kb_row = (
+                [("🔄立即重试", "#chat retry"), ("📊聊天状态", "#chat status")]
+                if has_pending
+                else [("🧠思考强度", "#chat think"), ("📊聊天状态", "#chat status")]
+            )
+            return _format_md(f"✅ 已恢复为默认模型：**`{disp}`**", [kb_row])
+
         target_key = ""
-        if action in ("use", "select", "切换"):
-            target_key = m_args[1].strip() if len(m_args) > 1 else ""
-        elif action in ("set", "custom", "自定义"):
+        if action in ("use", "select", "set", "custom", "切换", "自定义"):
             target_key = m_args[1].strip() if len(m_args) > 1 else ""
         else:
             target_key = m_args[0].strip()
 
         if not target_key:
-            return _format_md("⚠️ 请指定要切换的模型线路，例：`#chat model use lite` 或 `#chat model list`")
+            return _format_md("⚠️ 请指定要切换的模型 ID 或序号，例：`#chat model gemini-2.5-flash` 或 `#chat model list`")
 
-        lower_key = target_key.lower()
-        if action in ("use", "select", "切换") and lower_key not in zGemini.MODEL_PRESETS:
-            return _format_md(
-                f"⚠️ 未找到预设线路 `{target_key}`，可选：`{', '.join(zGemini.MODEL_PRESETS.keys())}`，或使用 `#chat model set <模型ID>` 自定义。"
-            )
+        # 支持按列表序号切换（如 #chat model 2）
+        if target_key.isdigit():
+            idx = int(target_key) - 1
+            info = zGemini.list_available_models(force_refresh=False)
+            models = info.get("models") or zGemini.get_fallback_models()
+            if 0 <= idx < len(models):
+                target_key = models[idx]
+            else:
+                return _format_md(f"⚠️ 序号无效，当前列表共有 {len(models)} 个模型，请先查看 `#chat model list`。")
 
-        session["model"] = lower_key if lower_key in zGemini.MODEL_PRESETS else target_key
+        if target_key.lower() == "default" or target_key == zGemini.DEFAULT_MODEL:
+            session["model"] = "default"
+        else:
+            session["model"] = zGemini.resolve_model_id(target_key)
+
         # 切换模型后清空额度冷却，便于用户直接点击重试
         session["quota_cooldown_until"] = 0
         self._save_session(skey, session)
         disp = zGemini.get_model_display_name(session["model"])
-        _logger.info(f"[ChatSystem] 切换模型线路 | session={skey} | model={session['model']}")
-        kb_row = [("🔄立即重试", "#chat retry"), ("📊聊天状态", "#chat status")] if has_pending else [("📊聊天状态", "#chat status")]
-        return _format_md(f"✅ 已切换对话线路为：**{disp}**", [kb_row])
+        _logger.info(f"[ChatSystem] 切换模型 | session={skey} | model={zGemini.resolve_model_id(session['model'])}")
+        kb_row = (
+            [("🔄立即重试", "#chat retry"), ("🧠思考强度", "#chat think")]
+            if has_pending
+            else [("🧠思考强度", "#chat think"), ("📊聊天状态", "#chat status")]
+        )
+        return _format_md(f"✅ 已切换模型为：**`{disp}`**", [kb_row])
+
+    def _handle_thinking_cmd(
+        self, t_args: list[str], skey: str, session: dict
+    ) -> dict:
+        cur_level = zGemini.normalize_thinking_level(session.get("thinking_level")) or "default"
+        has_pending = bool(
+            isinstance(session.get("pending_retry"), dict)
+            and session["pending_retry"].get("user_content")
+        )
+
+        if not t_args or t_args[0].lower() in ("list", "ls", "status", "列表"):
+            lines = [
+                "🧠 **【思考强度设置】**",
+                f"• 当前模型：`{zGemini.get_model_display_name(session.get('model'))}`",
+                f"• 当前思考强度：`{zGemini.get_thinking_display_name(cur_level)}`",
+                "-----------------------------------",
+            ]
+            btns = []
+            for key, info in zGemini.THINKING_LEVELS.items():
+                mark = " ✅" if key == cur_level else ""
+                lines.append(f"• `{key}` - **{info['label']}**：{info['desc']}{mark}")
+                btns.append((f"{info['label']}({key})", f"#chat think {key}"))
+            lines.append("\n💡 发送 `#chat think <default/off/minimal/low/medium/high>` 切换")
+            kb = [btns[:3], btns[3:6]]
+            if has_pending:
+                kb.append([("🔄重试上次消息", "#chat retry"), ("🔀切换模型", "#chat model list")])
+            return _format_md("\n".join(lines), kb)
+
+        raw_target = t_args[0].strip()
+        if raw_target.lower() in ("set", "use", "切换") and len(t_args) > 1:
+            raw_target = t_args[1].strip()
+
+        norm = zGemini.normalize_thinking_level(raw_target)
+        if not norm:
+            valid = " / ".join(zGemini.THINKING_LEVELS.keys())
+            return _format_md(f"⚠️ 不支持的思考强度 `{raw_target}`，可选：`{valid}`（或中文：默认/关闭/极低/低/中/高）。")
+
+        session["thinking_level"] = norm
+        self._save_session(skey, session)
+        disp = zGemini.get_thinking_display_name(norm)
+        _logger.info(f"[ChatSystem] 切换思考强度 | session={skey} | thinking_level={norm}")
+        kb_row = (
+            [("🔄立即重试", "#chat retry"), ("🔀切换模型", "#chat model list")]
+            if has_pending
+            else [("🔀切换模型", "#chat model list"), ("📊聊天状态", "#chat status")]
+        )
+        return _format_md(f"🧠 已将思考强度切换为：**`{disp}`**", [kb_row])
 
     def _handle_persona_cmd(
         self, p_args: list[str], skey: str, session: dict
@@ -1909,7 +2032,8 @@ class ChatSystem:
             "• `#chat status` - 查看聊天状态、人设、上下文与 Token 消耗\n"
             "• `#chat myname <名字>` - 自定义你自己的名字\n"
             "• `#chat retry` - 重试上次因限额/超时/限制失败的对话\n"
-            "• `#chat model [list/use <线路>/set <ID>]` - 切换模型线路\n"
+            "• `#chat model [list/refresh/<模型ID或序号>/default]` - 列出并切换可用模型\n"
+            "• `#chat think [default/off/minimal/low/medium/high]` - 设置思考强度\n"
             "• `#chat greet [on/off/now]` - 主动打招呼开关与状态\n"
             "• `#chat mood <心情/reset>` - 查看或设置角色心情\n"
             "• `#chat affection <0-100/reset>` - 查看或调整好感度\n"

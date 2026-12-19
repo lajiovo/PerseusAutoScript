@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Any
 
@@ -12,64 +13,274 @@ from zConfig import get_config
 PROXY_URL = get_config("proxy.http")
 API_KEY = get_config("ai.gemini.api_key")
 MODEL = get_config("ai.gemini.model")
+DEFAULT_MODEL = (MODEL or "").strip() or "gemini-2.5-flash"
 
 _logger = logging.getLogger("zGemini")
 
 # 最近一次调用的 token 消耗记录
 LAST_USAGE: dict[str, int] | None = None
 
-# 可切换模型预设（对外展示友好名称，不暴露底层厂商/模型品牌名）
-MODEL_PRESETS: dict[str, dict[str, str]] = {
+# 内置可用模型列表（API 获取失败时兜底，默认首项为配置的 MODEL）
+_FALLBACK_MODELS_BASE: list[str] = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+]
+
+# 兼容旧会话存档的别名映射
+_LEGACY_MODEL_ALIASES: dict[str, str] = {
+    "fast": "gemini-2.5-flash",
+    "lite": "gemini-2.5-flash-lite",
+    "pro": "gemini-2.5-pro",
+    "stable": "gemini-2.0-flash",
+}
+
+# 可用模型 API 列表缓存（10 分钟）
+_MODELS_CACHE: dict[str, Any] = {
+    "models": None,
+    "fetched_at": 0.0,
+    "from_api": False,
+}
+_MODELS_CACHE_TTL = 600.0
+
+# 可选思考强度档位
+THINKING_LEVELS: dict[str, dict[str, Any]] = {
     "default": {
-        "label": "默认均衡",
-        "desc": "配置文件默认模型",
-        "model_id": MODEL or "gemini-2.5-flash",
+        "label": "默认",
+        "desc": "由模型自动决定思考强度",
+        "budget": None,
+        "level": None,
     },
-    "fast": {
-        "label": "高速均衡",
-        "desc": "响应快、日常聊天推荐",
-        "model_id": "gemini-2.5-flash",
+    "off": {
+        "label": "关闭",
+        "desc": "关闭思考，响应最快（部分 Pro 模型自动降级为最低预算）",
+        "budget": 0,
+        "level": "MINIMAL",
     },
-    "lite": {
-        "label": "轻量省流",
-        "desc": "极速轻量、额度更宽松",
-        "model_id": "gemini-2.5-flash-lite",
+    "minimal": {
+        "label": "极低",
+        "desc": "极少量思考（预算约 512 / MINIMAL）",
+        "budget": 512,
+        "level": "MINIMAL",
     },
-    "pro": {
-        "label": "深度思考",
-        "desc": "理解更细腻、适合复杂话题",
-        "model_id": "gemini-2.5-pro",
+    "low": {
+        "label": "低",
+        "desc": "轻量思考，兼顾速度与质量（预算约 1024 / LOW）",
+        "budget": 1024,
+        "level": "LOW",
     },
-    "stable": {
-        "label": "经典稳定",
-        "desc": "经典稳定版本备用",
-        "model_id": "gemini-2.0-flash",
+    "medium": {
+        "label": "中",
+        "desc": "中等深度思考（预算约 8192 / MEDIUM）",
+        "budget": 8192,
+        "level": "MEDIUM",
+    },
+    "high": {
+        "label": "高",
+        "desc": "深度思考，适合复杂问题（预算约 24576 / HIGH）",
+        "budget": 24576,
+        "level": "HIGH",
     },
 }
 
+_THINKING_ALIASES: dict[str, str] = {
+    "": "default",
+    "default": "default",
+    "auto": "default",
+    "默认": "default",
+    "自动": "default",
+    "off": "off",
+    "none": "off",
+    "disable": "off",
+    "0": "off",
+    "关闭": "off",
+    "关": "off",
+    "minimal": "minimal",
+    "min": "minimal",
+    "极低": "minimal",
+    "low": "low",
+    "低": "low",
+    "medium": "medium",
+    "med": "medium",
+    "mid": "medium",
+    "中": "medium",
+    "中等": "medium",
+    "high": "high",
+    "max": "high",
+    "高": "high",
+    "深度": "high",
+}
+
+
+def get_fallback_models() -> list[str]:
+    """获取内置可用模型列表（保证默认 MODEL 在首位）"""
+    result: list[str] = [DEFAULT_MODEL]
+    for m in _FALLBACK_MODELS_BASE:
+        if m not in result:
+            result.append(m)
+    return result
+
+
+def list_available_models(
+    api_key: str = API_KEY,
+    proxy_url: str = PROXY_URL,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """列出可用模型（优先通过 API 获取并缓存，失败时回退到内置列表；不脱敏）"""
+    now = time.time()
+    cached_models = _MODELS_CACHE.get("models")
+    if (
+        not force_refresh
+        and isinstance(cached_models, list)
+        and cached_models
+        and (now - float(_MODELS_CACHE.get("fetched_at", 0.0))) < _MODELS_CACHE_TTL
+    ):
+        return {
+            "models": list(cached_models),
+            "from_api": bool(_MODELS_CACHE.get("from_api", False)),
+            "default_model": DEFAULT_MODEL,
+        }
+
+    excluded_keywords = (
+        "embedding",
+        "imagen",
+        "veo",
+        "tts",
+        "aqa",
+        "bison",
+        "lyria",
+        "chirp",
+        "robotics",
+        "computer-use",
+    )
+
+    try:
+        client = _build_client(api_key=api_key, proxy_url=proxy_url)
+        fetched: list[str] = []
+        for m in client.models.list():
+            raw_name = str(getattr(m, "name", "") or "").strip()
+            if not raw_name:
+                continue
+            model_id = raw_name[7:] if raw_name.startswith("models/") else raw_name
+            lower_id = model_id.lower()
+            if any(k in lower_id for k in excluded_keywords):
+                continue
+
+            actions = (
+                getattr(m, "supported_actions", None)
+                or getattr(m, "supported_generation_methods", None)
+                or []
+            )
+            if actions and not any("generatecontent" in str(a).lower() for a in actions):
+                continue
+
+            if model_id not in fetched:
+                fetched.append(model_id)
+
+        if fetched:
+            # 将默认 MODEL 放到首位
+            if DEFAULT_MODEL in fetched:
+                fetched.remove(DEFAULT_MODEL)
+            fetched.insert(0, DEFAULT_MODEL)
+            _MODELS_CACHE["models"] = fetched
+            _MODELS_CACHE["fetched_at"] = now
+            _MODELS_CACHE["from_api"] = True
+            return {
+                "models": list(fetched),
+                "from_api": True,
+                "default_model": DEFAULT_MODEL,
+            }
+    except Exception as e:
+        _logger.warning(f"[list_available_models] 获取远端模型列表失败，使用内置列表: {e}")
+
+    fallback = get_fallback_models()
+    _MODELS_CACHE["models"] = fallback
+    _MODELS_CACHE["fetched_at"] = now
+    _MODELS_CACHE["from_api"] = False
+    return {
+        "models": list(fallback),
+        "from_api": False,
+        "default_model": DEFAULT_MODEL,
+    }
+
 
 def resolve_model_id(model_key_or_id: str | None) -> str:
-    """将预设别名或自定义模型名解析为实际调用的模型 ID"""
+    """将模型名解析为实际调用的模型 ID，默认返回配置中的 MODEL"""
     key = (model_key_or_id or "").strip()
-    if not key:
-        return MODEL or MODEL_PRESETS["default"]["model_id"]
+    if not key or key.lower() == "default":
+        return DEFAULT_MODEL
     lower = key.lower()
-    if lower in MODEL_PRESETS:
-        return MODEL_PRESETS[lower]["model_id"]
+    if lower in _LEGACY_MODEL_ALIASES:
+        return _LEGACY_MODEL_ALIASES[lower]
     return key
 
 
 def get_model_display_name(model_key_or_id: str | None) -> str:
-    """获取对外展示的模型友好名称（避免暴露敏感品牌词）"""
+    """获取模型展示名称（不脱敏，直接显示真实模型 ID）"""
     key = (model_key_or_id or "").strip()
-    if not key or key.lower() == "default":
-        return f"{MODEL_PRESETS['default']['label']} (default)"
-    lower = key.lower()
-    if lower in MODEL_PRESETS:
-        return f"{MODEL_PRESETS[lower]['label']} ({lower})"
-    # 自定义模型名也做简单脱敏
-    safe_name = re.sub(r"(?i)gemini[-_]?", "model-", key)
-    return f"自定义 ({safe_name})"
+    resolved = resolve_model_id(key)
+    if not key or key.lower() == "default" or resolved == DEFAULT_MODEL:
+        return f"{DEFAULT_MODEL} (默认)"
+    return resolved
+
+
+def normalize_thinking_level(level: str | None) -> str | None:
+    """标准化思考强度输入；无效值返回 None"""
+    raw = (level or "").strip().lower()
+    return _THINKING_ALIASES.get(raw)
+
+
+def get_thinking_display_name(level: str | None) -> str:
+    """获取思考强度的展示名称"""
+    norm = normalize_thinking_level(level) or "default"
+    info = THINKING_LEVELS[norm]
+    return f"{info['label']} ({norm})"
+
+
+def build_thinking_config(
+    model: str, thinking_level: str | None
+) -> tuple[types.ThinkingConfig | None, int]:
+    """根据目标模型和思考强度构建 ThinkingConfig，并返回建议的最小 max_output_tokens"""
+    norm = normalize_thinking_level(thinking_level) or "default"
+    if norm == "default":
+        return None, 0
+
+    model_lower = (model or "").strip().lower()
+    # Gemini 1.5 / 2.0 非 thinking 模型不支持 thinking_config
+    if (
+        model_lower.startswith("gemini-1.")
+        or (model_lower.startswith("gemini-2.0") and "thinking" not in model_lower)
+    ):
+        return None, 0
+
+    info = THINKING_LEVELS[norm]
+
+    # Gemini 3.x 系列使用 thinking_level 枚举
+    if model_lower.startswith("gemini-3") and hasattr(types, "ThinkingLevel"):
+        lvl_name = info.get("level")
+        lvl_enum = getattr(types.ThinkingLevel, lvl_name, None) if lvl_name else None
+        if lvl_enum is not None:
+            min_tokens_map = {
+                "off": 1024,
+                "minimal": 1536,
+                "low": 2048,
+                "medium": 8192,
+                "high": 16384,
+            }
+            return types.ThinkingConfig(thinking_level=lvl_enum), min_tokens_map.get(norm, 2048)
+
+    # Gemini 2.5 及 *-latest 等使用 thinking_budget
+    budget = info.get("budget")
+    if budget is None:
+        return None, 0
+    if budget == 0 and "2.5-pro" in model_lower:
+        # gemini-2.5-pro 不允许关闭思考，最低预算为 128
+        budget = 128
+    min_tokens = (budget + 1024) if budget > 0 else 0
+    return types.ThinkingConfig(thinking_budget=int(budget)), min_tokens
 
 # 严禁透露底层模型的系统级隐性规则
 IDENTITY_GUARD_PROMPT = (
@@ -368,9 +579,10 @@ def call_gemini(
     prompt: str,
     api_key: str = API_KEY,
     proxy_url: str = PROXY_URL,
-    model: str = MODEL,
+    model: str = DEFAULT_MODEL,
     system_instruction: str | None = None,
     return_detail: bool = False,
+    thinking_level: str | None = None,
 ) -> str | dict[str, Any] | None:
     """调用模型并返回生成文本。
 
@@ -380,20 +592,43 @@ def call_gemini(
     :param model: 模型名称
     :param system_instruction: 可选系统提示词
     :param return_detail: 若为 True，返回包含 ok/text/usage/error_type 的字典；默认 False 保持向后兼容返回 str | None
+    :param thinking_level: 可选思考强度（default/off/minimal/low/medium/high）
     """
     global LAST_USAGE
     try:
-        _logger.info(f"[call_gemini] 开始请求 | model={model} | prompt_len={len(prompt or '')}")
-        client = _build_client(api_key=api_key, proxy_url=proxy_url)
-        config = None
-        if system_instruction:
-            config = types.GenerateContentConfig(system_instruction=system_instruction)
-
-        response = client.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=config,
+        effective_model = resolve_model_id(model)
+        thinking_cfg, _ = build_thinking_config(effective_model, thinking_level)
+        _logger.info(
+            f"[call_gemini] 开始请求 | model={effective_model} | thinking={thinking_level or 'default'} | prompt_len={len(prompt or '')}"
         )
+        client = _build_client(api_key=api_key, proxy_url=proxy_url)
+        cfg_kwargs: dict[str, Any] = {}
+        if system_instruction:
+            cfg_kwargs["system_instruction"] = system_instruction
+        if thinking_cfg is not None:
+            cfg_kwargs["thinking_config"] = thinking_cfg
+        config = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
+
+        try:
+            response = client.models.generate_content(
+                model=effective_model,
+                contents=prompt,
+                config=config,
+            )
+        except Exception as first_err:
+            if thinking_cfg is not None and "thinking" in str(first_err).lower():
+                _logger.warning(
+                    f"[call_gemini] 模型 {effective_model} 不支持当前 thinking_config，回退默认配置重试: {first_err}"
+                )
+                cfg_kwargs.pop("thinking_config", None)
+                fallback_cfg = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
+                response = client.models.generate_content(
+                    model=effective_model,
+                    contents=prompt,
+                    config=fallback_cfg,
+                )
+            else:
+                raise
         usage = extract_usage(response)
         if usage is not None:
             LAST_USAGE = usage
@@ -431,14 +666,16 @@ def chat_gemini(
     system_instruction: str = "",
     api_key: str = API_KEY,
     proxy_url: str = PROXY_URL,
-    model: str = MODEL,
+    model: str = DEFAULT_MODEL,
     temperature: float = 0.85,
     max_output_tokens: int = 1024,
+    thinking_level: str | None = None,
 ) -> dict[str, Any]:
-    """多轮聊天接口，支持上下文历史、自定义人设系统提示词、单次 token 统计与额度上限异常处理。"""
+    """多轮聊天接口，支持上下文历史、自定义人设系统提示词、思考强度配置、单次 token 统计与额度上限异常处理。"""
     global LAST_USAGE
     try:
         client = _build_client(api_key=api_key, proxy_url=proxy_url)
+        effective_model = resolve_model_id(model)
 
         contents: list[types.Content] = []
         if isinstance(messages, str):
@@ -471,21 +708,42 @@ def chat_gemini(
                 "error_message": "empty contents",
             }
 
+        thinking_cfg, min_out_tokens = build_thinking_config(effective_model, thinking_level)
+        effective_max_tokens = max(max_output_tokens, min_out_tokens)
+
         _logger.info(
-            f"[chat_gemini] 发送对话请求 | model={model} | turns={len(contents)} | sys_len={len(system_instruction or '')}"
+            f"[chat_gemini] 发送对话请求 | model={effective_model} | thinking={thinking_level or 'default'} | turns={len(contents)} | sys_len={len(system_instruction or '')}"
         )
 
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction or IDENTITY_GUARD_PROMPT,
-            temperature=temperature,
-            max_output_tokens=max_output_tokens,
-        )
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction or IDENTITY_GUARD_PROMPT,
+            "temperature": temperature,
+            "max_output_tokens": effective_max_tokens,
+        }
+        if thinking_cfg is not None:
+            cfg_kwargs["thinking_config"] = thinking_cfg
+        config = types.GenerateContentConfig(**cfg_kwargs)
 
-        response = client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=config,
-        )
+        try:
+            response = client.models.generate_content(
+                model=effective_model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as first_err:
+            if thinking_cfg is not None and "thinking" in str(first_err).lower():
+                _logger.warning(
+                    f"[chat_gemini] 模型 {effective_model} 不支持当前 thinking_config，回退默认配置重试: {first_err}"
+                )
+                cfg_kwargs.pop("thinking_config", None)
+                cfg_kwargs["max_output_tokens"] = max_output_tokens
+                response = client.models.generate_content(
+                    model=effective_model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**cfg_kwargs),
+                )
+            else:
+                raise
 
         usage = extract_usage(response)
         if usage is not None:
