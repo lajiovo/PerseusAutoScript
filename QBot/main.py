@@ -44,9 +44,12 @@ class MyClient(botpy.Client):
         self.data_mgr = BotDataManager()
         self.game_sys = GameSystem(self.data_mgr)
         self.more_cmd_sys = MoreCommandSystem(self.data_mgr)
-        # 5秒合并发送防抖缓冲区（按 session_key 独立管理）
+        # 合并发送防抖缓冲区（按 session_key 独立管理）
         self._chat_buffers = {}
         self.chat_debounce_seconds = 2.0
+        # 主动打招呼后台调度任务
+        self._greeting_task = None
+        self.greeting_poll_seconds = 60.0
         # 消息去重缓存（结合 msg_id + msg_seq + message_scene.ext.msg_idx）
         self._seen_msg_keys = OrderedDict()
         self._seen_msg_max_size = 1000
@@ -88,6 +91,8 @@ class MyClient(botpy.Client):
         logging.info(f"robot 「{self.robot.name}」 已成功上线！")
         self.bot_loop = asyncio.get_running_loop()
         start_http_servers(self)
+        if not self._greeting_task or self._greeting_task.done():
+            self._greeting_task = asyncio.create_task(self._proactive_greeting_loop())
         await self.notify_group_3("🟢 机器人已上线并准备就绪！")
 
     # =========================================================================
@@ -869,6 +874,18 @@ class MyClient(botpy.Client):
             if not reply_text:
                 return
 
+            target_id = sender_openid if is_c2c else group_id
+            # 若包含 Markdown 排版或 inline keyboard（包括限额/超时/限制错误弹窗），统一走 send_reply (msg_type=2)
+            if isinstance(chat_res, dict) and (
+                chat_res.get("msg_type") == 2 or chat_res.get("keyboard")
+            ):
+                payload_dict = dict(chat_res)
+                payload_dict.setdefault("msg_type", 2)
+                payload_dict.setdefault("content", reply_text)
+                await self.send_reply(payload_dict, target_id, msg_id, is_c2c=is_c2c)
+                self._record_bot_reply_text(target_id, reply_text)
+                return
+
             if is_c2c:
                 await self.send_c2c_text(
                     user_openid=sender_openid,
@@ -892,6 +909,68 @@ class MyClient(botpy.Client):
             self.save_bot_stats()
         except Exception as e:
             logging.error(f"[ChatDebounce] Chat 模式消息回复失败 (session={skey}): {e}")
+
+    async def _run_due_proactive_greetings(self):
+        """检查并发送已到时间的主动打招呼；若 AI 请求或消息推送失败则直接放弃"""
+        if not self.data_mgr.is_system_active():
+            return
+        chat_sys = getattr(self.more_cmd_sys, "chat_sys", None)
+        if not chat_sys:
+            return
+
+        due_sessions = await asyncio.to_thread(chat_sys.get_due_greeting_sessions)
+        for skey in due_sessions:
+            try:
+                greet_res = await asyncio.to_thread(
+                    chat_sys.generate_proactive_greeting, skey
+                )
+                if not isinstance(greet_res, dict) or not greet_res.get("ok"):
+                    # 请求失败则放弃本次打招呼，不打扰用户
+                    continue
+
+                reply_text = (greet_res.get("text") or "").strip()
+                target_id = greet_res.get("target_id") or ""
+                is_c2c = bool(greet_res.get("is_c2c", False))
+                if not reply_text or not target_id:
+                    continue
+
+                if greet_res.get("msg_type") == 2 or greet_res.get("keyboard"):
+                    payload_dict = dict(greet_res)
+                    payload_dict.setdefault("msg_type", 2)
+                    payload_dict.setdefault("content", reply_text)
+                    await self.send_reply(payload_dict, target_id, msg_id="", is_c2c=is_c2c)
+                    self._record_bot_reply_text(target_id, reply_text)
+                elif is_c2c:
+                    await self.send_c2c_text(user_openid=target_id, content=reply_text, msg_id="")
+                    self._record_bot_reply_text(target_id, reply_text)
+                    self.data_mgr.append_c2c_message(
+                        user_id=target_id, content=reply_text, role="assistant"
+                    )
+                else:
+                    await self.send_group_text(group_openid=target_id, content=reply_text, msg_id="")
+                    self._record_bot_reply_text(target_id, reply_text)
+                    self.data_mgr.append_group_message(
+                        group_id=target_id, user_id="BOT", content=reply_text, role="assistant"
+                    )
+                self.save_bot_stats()
+                logging.info(
+                    f"[ChatGreet] 主动打招呼发送成功 | session={skey} | next_in={greet_res.get('next_greet_minutes')}min"
+                )
+            except Exception as e:
+                logging.warning(f"[ChatGreet] 主动打招呼推送失败，已放弃本次发送 (session={skey}): {e}")
+
+    async def _proactive_greeting_loop(self):
+        """后台定时巡检主动打招呼任务"""
+        logging.info(f"[ChatGreet] 主动打招呼调度协程已启动（间隔 {self.greeting_poll_seconds}s）")
+        while True:
+            try:
+                await asyncio.sleep(self.greeting_poll_seconds)
+                await self._run_due_proactive_greetings()
+            except asyncio.CancelledError:
+                logging.info("[ChatGreet] 主动打招呼调度协程已停止")
+                return
+            except Exception as e:
+                logging.warning(f"[ChatGreet] 主动打招呼巡检异常: {e}")
 
     async def _handle_chat_message(
         self,
@@ -1323,7 +1402,7 @@ class MyClient(botpy.Client):
         group_id: str = "",
         is_c2c: bool = False,
     ) -> str:
-        """在 chat 模式下且 OP 开启图像识别开关时，对图片附件执行 OCR 并返回去乱码后的文本"""
+        """在 chat 模式下处理图片附件：开启 OCR 时识别文字并去乱码；无文字/空图片或关闭 OCR 时仍返回图片占位说明以纳入上下文"""
         images = extras.get("images") or []
         if not images or not self.data_mgr.is_system_active():
             return ""
@@ -1335,23 +1414,26 @@ class MyClient(botpy.Client):
         if not chat_sys.is_chat_active(sender_openid, group_id=group_id, is_c2c=is_c2c):
             return ""
 
+        img_count = len(images)
+        img_label = "一张图片" if img_count == 1 else f"{img_count} 张图片"
+
         if not chat_sys.is_image_ocr_enabled():
             logging.info(
-                f"[ChatOCR] OP 图像识别开关已关闭，跳过图片 OCR | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
+                f"[ChatOCR] OP 图像识别开关已关闭，跳过 OCR 但保留图片记录 | count={img_count} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
             )
-            return ""
+            return f"[发送了{img_label}]"
 
         image_urls = [img["url"] for img in images if img.get("url")]
         if not image_urls:
-            return ""
+            return f"[发送了{img_label}（无文字内容）]"
 
         logging.info(
             f"[ChatOCR] 开始识别聊天图片文字 | count={len(image_urls)} | is_c2c={is_c2c} | user={sender_openid} | group={group_id}"
         )
         ocr_text = await asyncio.to_thread(chat_sys.ocr_image_urls, image_urls)
         if not ocr_text:
-            logging.info("[ChatOCR] 图片未识别到有效文字（或已作为乱码过滤）")
-            return ""
+            logging.info("[ChatOCR] 图片未识别到有效文字（空图片/已去乱码），仍纳入聊天上下文")
+            return f"[发送了{img_label}（无文字内容）]"
 
         return f"[图片识别文字]: {ocr_text}"
 

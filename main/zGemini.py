@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from datetime import datetime
 from typing import Any
 
 from google import genai
@@ -16,6 +17,59 @@ _logger = logging.getLogger("zGemini")
 
 # 最近一次调用的 token 消耗记录
 LAST_USAGE: dict[str, int] | None = None
+
+# 可切换模型预设（对外展示友好名称，不暴露底层厂商/模型品牌名）
+MODEL_PRESETS: dict[str, dict[str, str]] = {
+    "default": {
+        "label": "默认均衡",
+        "desc": "配置文件默认模型",
+        "model_id": MODEL or "gemini-2.5-flash",
+    },
+    "fast": {
+        "label": "高速均衡",
+        "desc": "响应快、日常聊天推荐",
+        "model_id": "gemini-2.5-flash",
+    },
+    "lite": {
+        "label": "轻量省流",
+        "desc": "极速轻量、额度更宽松",
+        "model_id": "gemini-2.5-flash-lite",
+    },
+    "pro": {
+        "label": "深度思考",
+        "desc": "理解更细腻、适合复杂话题",
+        "model_id": "gemini-2.5-pro",
+    },
+    "stable": {
+        "label": "经典稳定",
+        "desc": "经典稳定版本备用",
+        "model_id": "gemini-2.0-flash",
+    },
+}
+
+
+def resolve_model_id(model_key_or_id: str | None) -> str:
+    """将预设别名或自定义模型名解析为实际调用的模型 ID"""
+    key = (model_key_or_id or "").strip()
+    if not key:
+        return MODEL or MODEL_PRESETS["default"]["model_id"]
+    lower = key.lower()
+    if lower in MODEL_PRESETS:
+        return MODEL_PRESETS[lower]["model_id"]
+    return key
+
+
+def get_model_display_name(model_key_or_id: str | None) -> str:
+    """获取对外展示的模型友好名称（避免暴露敏感品牌词）"""
+    key = (model_key_or_id or "").strip()
+    if not key or key.lower() == "default":
+        return f"{MODEL_PRESETS['default']['label']} (default)"
+    lower = key.lower()
+    if lower in MODEL_PRESETS:
+        return f"{MODEL_PRESETS[lower]['label']} ({lower})"
+    # 自定义模型名也做简单脱敏
+    safe_name = re.sub(r"(?i)gemini[-_]?", "model-", key)
+    return f"自定义 ({safe_name})"
 
 # 严禁透露底层模型的系统级隐性规则
 IDENTITY_GUARD_PROMPT = (
@@ -78,14 +132,50 @@ GROUP_CHAT_STYLE_PROMPT = (
     "4. 特别留意上下文中标注的【引用消息】来源，严格区分对方引用的是“你（机器人）”的话还是“其他群友”的话。"
 )
 
+ANTI_AWKWARD_STYLE_PROMPT = (
+    "【自然对话、聚焦最新消息与防尬聊规则】\n"
+    "1. 聚焦最新消息：历史对话仅用于保持连贯和回忆背景，请把主要注意力放在最后标注为【最新消息】的内容上，直接回应对方刚刚说的话；不要频繁翻旧账、不要反复复读或过度纠结很久之前的上文话题，除非对方主动提起。\n"
+    "2. 拒绝尬聊：说话松弛自然、像熟人日常闲聊一样随意一点，不要为了延续对话而强行一问一答，不要每句话结尾都机械反问（如“你呢？”“今天过得怎么样？”“还有什么想聊的吗？”）。\n"
+    "3. 拒绝客服腔与说教：不要动不动就列条目、打官腔或模板化安慰，允许简短接梗、随口吐槽、轻松附和，长短随话题自然变化。\n"
+    "4. 结合时间与状态：自然留意当前现实时间（如凌晨、饭点、深夜、周末）、自己当前的心情与好感度，让语气和态度有真实的生活感，但不要生硬报数（不要说出“我现在好感度65”之类的系统词）。\n"
+    "5. 排版与按钮能力（重要）：你可以适度使用简洁的 Markdown 排版（如 **加粗**、> 引用、代码块）让表达更清晰；仅在确实需要给出明确快捷选项或分支互动时，可在回复最末尾附带一行 `<keyboard>[[\"按钮文案|点击后发送的内容\"]]</keyboard>`（最多 2 行、每行最多 3 个按钮）。**注意：keyboard 绝对不要经常用！绝大多数普通日常聊天请不要输出 `<keyboard>` 标签，只在真正有明显选项互动需求时偶尔使用。**"
+)
+
+
+def format_current_time_context(now: datetime | None = None) -> str:
+    """格式化当前时间上下文（含日期、时间、星期与时段）"""
+    dt = now or datetime.now()
+    weekdays = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+    hour = dt.hour
+    if 0 <= hour < 5:
+        period = "凌晨"
+    elif 5 <= hour < 9:
+        period = "清晨"
+    elif 9 <= hour < 12:
+        period = "上午"
+    elif 12 <= hour < 14:
+        period = "中午"
+    elif 14 <= hour < 18:
+        period = "下午"
+    elif 18 <= hour < 22:
+        period = "晚上"
+    else:
+        period = "深夜"
+    return f"{dt.strftime('%Y-%m-%d %H:%M')} {weekdays[dt.weekday()]} ({period})"
+
 
 def build_system_instruction(
     persona_cfg: dict[str, Any] | None = None,
     user_name: str = "",
     history_summary: str = "",
     is_group: bool = False,
+    current_time: str = "",
+    mood: str = "平静",
+    affection: int = 50,
+    affection_label: str = "熟悉",
+    forced_scene: str = "",
 ) -> str:
-    """结合自定义人设、角色名、群聊/私聊场景规则、用户自定义名字、历史压缩摘要与长期记忆构建系统提示词"""
+    """结合自定义人设、角色名、当前时间、心情/好感度、强制/自由场景、群聊/私聊规则、历史事件摘要与长期记忆构建系统提示词"""
     cfg = persona_cfg or {}
     preset_key = cfg.get("preset", "default")
     preset = PRESET_PERSONAS.get(preset_key, PRESET_PERSONAS["default"])
@@ -95,11 +185,29 @@ def build_system_instruction(
     persona_desc = custom_persona if custom_persona else preset["persona"]
     user_call = (cfg.get("user_call") or "").strip()
     memories = cfg.get("memories") or []
+    time_str = (current_time or "").strip() or format_current_time_context()
+    mood_str = (mood or "平静").strip()
+    scene_str = (forced_scene or "").strip()
 
     lines = [
         f"【角色身份】你的名字是「{role_name}」。",
         f"【核心人设】{persona_desc}",
+        f"【当前时间】{time_str}",
+        f"【当前状态】心情：{mood_str} | 好感度：{affection}/100（关系阶段：{affection_label}）。请将心情和亲疏程度自然融入语气与用词中，不要生硬说出数值。",
     ]
+
+    if scene_str:
+        lines.append(
+            f"【当前强制场景（已锁定）】{scene_str}。\n"
+            "请自然融入这个场景氛围中进行对话与互动，在场景被取消前保持场景一致，不要突然出戏。"
+        )
+    else:
+        lines.append(
+            "【当前场景模式】自由/灵活日常场景（未锁定）。可以根据聊天内容、时间点或氛围灵活切入或切换生活化小场景，随意自然，不必拘泥于固定环境。"
+        )
+
+    lines.append(ANTI_AWKWARD_STYLE_PROMPT)
+
     if is_group:
         lines.append(GROUP_CHAT_STYLE_PROMPT)
         if user_call:
@@ -110,7 +218,7 @@ def build_system_instruction(
         if user_call:
             lines.append(f"【称呼方式】你通常称呼对方为「{user_call}」。")
     if history_summary:
-        lines.append(f"【过往对话摘要】\n{history_summary.strip()}")
+        lines.append(f"【过往事件与对话摘要（按时间回忆参考）】\n{history_summary.strip()}")
     if memories:
         mem_text = "\n".join([f"- {m}" for m in memories[-30:]])
         lines.append(f"【你记住的长期记忆】\n{mem_text}")
@@ -217,6 +325,21 @@ def classify_error(exc: Exception) -> tuple[str, str]:
             "对话服务暂时有点小故障（认证异常），请稍后再试或提醒管理员检查~",
         )
 
+    if any(
+        k in err_lower
+        for k in ("safety", "blocked", "prohibited", "recitation", "content_filter", "policy", "harm")
+    ):
+        return (
+            "dialog_restricted",
+            "这个话题触发了对话限制，暂时没法直接回复，换个说法或切换线路重试吧~",
+        )
+
+    if any(k in err_lower for k in ("timeout", "timed out", "deadline_exceeded", "read timeout")):
+        return (
+            "timeout",
+            "刚刚请求超时了，信号慢了一拍，可以点下方按钮重试或切换线路~",
+        )
+
     if (
         code in (500, 502, 503, 504)
         or "unavailable" in err_lower
@@ -226,16 +349,13 @@ def classify_error(exc: Exception) -> tuple[str, str]:
     ):
         return (
             "server_busy",
-            "我现在脑子有点转不过来，人太多啦，稍等一小会儿再和我说吧~",
+            "我现在脑子有点转不过来，人太多啦，稍等一小会儿再试或切换线路吧~",
         )
 
-    if any(
-        k in err_lower
-        for k in ("timeout", "timed out", "proxy", "connect", "connection", "ssl", "eof")
-    ):
+    if any(k in err_lower for k in ("proxy", "connect", "connection", "ssl", "eof")):
         return (
             "network_error",
-            "信号好像断了一下，没听清你刚才说什么，可以再发一次吗？",
+            "信号好像断了一下，没听清你刚才说什么，可以点重试再发一次~",
         )
 
     return (
@@ -373,7 +493,14 @@ def chat_gemini(
 
         reply_text = sanitize_reply(getattr(response, "text", "") or "")
         if not reply_text:
-            reply_text = "嗯…刚才话到嘴边突然忘了要说什么，再和我聊聊别的吧~"
+            _logger.warning("[chat_gemini] 模型返回空内容，疑似触发对话限制")
+            return {
+                "ok": False,
+                "text": "这个话题触发了对话限制或暂时未能生成回复，可以换个说法或点下方重试/切换线路~",
+                "usage": usage,
+                "error_type": "dialog_restricted",
+                "error_message": "empty_or_blocked_response",
+            }
 
         _logger.info(
             f"[chat_gemini] 对话成功 | reply_len={len(reply_text)} | usage={format_usage_text(usage)}"
@@ -437,8 +564,12 @@ def compress_memory_gemini(
         for m in history_messages:
             role_label = "助手" if m.get("role") in ("assistant", "model", "bot") else "用户"
             content = (m.get("content") or "").strip()
+            raw_ts = str(m.get("timestamp") or "").strip()
+            ts_prefix = ""
+            if raw_ts:
+                ts_prefix = f"[{raw_ts[:16].replace('T', ' ')}] "
             if content:
-                conv_lines.append(f"{role_label}: {content}")
+                conv_lines.append(f"{ts_prefix}{role_label}: {content}")
 
         existing_mem_str = (
             "\n".join([f"- {x}" for x in (existing_memories or [])]) or "（无）"
@@ -447,8 +578,9 @@ def compress_memory_gemini(
 
         prompt = (
             "你是一个对话记忆整理器。请阅读以下较早的聊天记录，完成两项任务并严格以 JSON 格式输出：\n"
-            "1. `summary`（字符串）：将已有摘要与这段新聊天合并压缩成一段精炼的中文上下文摘要（不超过 250 字），保留重要事件、话题脉络和未完结的约定。\n"
-            "2. `new_memories`（字符串数组）：从聊天记录中提取值得长期记住的新事实（例如用户的名字/称呼、喜好、习惯、重要经历、人际关系、对角色的设定要求等），每条不超过 40 字；不要重复【已有长期记忆】里已经有的内容；如果没有新的长期记忆则返回空数组 []。\n\n"
+            "1. `summary`（字符串）：将【已有摘要】与这段新聊天合并整理成一份按时间脉络排列的中文事件摘要（控制在 600~800 字以内），"
+            "务必尽量保留大大小小的各种事件及其发生时间（如具体日期/时段、聊过的话题、有趣的小事/梗、发过的图片内容、场景切换、心情与关系变化、约定与未完结事项），方便以后随时回忆细节，不要把重要细节笼统省略。\n"
+            "2. `new_memories`（字符串数组）：从聊天记录中提取值得长期记住的新事实（例如用户的名字/称呼、喜好、习惯、重要或有趣经历、人际关系、对角色的设定要求等，重要事件可带上日期），每条不超过 50 字；不要重复【已有长期记忆】里已经有的内容；如果没有新的长期记忆则返回空数组 []。\n\n"
             "请只输出合法的 JSON 对象，不要附加 markdown 代码块以外的解释，格式如下：\n"
             '{"summary": "...", "new_memories": ["...", "..."]}\n\n'
             f"【已有摘要】\n{prev_sum_str}\n\n"
@@ -463,7 +595,7 @@ def compress_memory_gemini(
 
         config = types.GenerateContentConfig(
             temperature=0.3,
-            max_output_tokens=1024,
+            max_output_tokens=1536,
             response_mime_type="application/json",
         )
         response = client.models.generate_content(

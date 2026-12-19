@@ -21,6 +21,132 @@ KEEP_RECENT_AFTER_COMPRESS = 20
 QUOTA_COOLDOWN_SECONDS = 60
 # 长期记忆最大保留条数
 MAX_LONG_TERM_MEMORIES = 50
+# 默认心情与好感度
+DEFAULT_MOOD = "平静"
+DEFAULT_AFFECTION = 50
+# 主动打招呼默认间隔范围（分钟）：最小 60 分钟（1小时），最大 2880 分钟（48小时），默认 360 分钟（6小时）
+MIN_GREET_MINUTES = 60
+MAX_GREET_MINUTES = 2880
+DEFAULT_GREET_MINUTES = 360
+
+_KEYBOARD_TAG_RE = re.compile(r"<keyboard>(.*?)</keyboard>", re.IGNORECASE | re.DOTALL)
+_NEXT_GREET_MIN_RE = re.compile(r"<next_greet_minutes>\s*(\d+)\s*</next_greet_minutes>", re.IGNORECASE)
+_NEXT_GREET_HOUR_RE = re.compile(r"<next_greet_hours>\s*(\d+(?:\.\d+)?)\s*</next_greet_hours>", re.IGNORECASE)
+_MARKDOWN_HINT_RE = re.compile(r"(\*\*[^*\n]+\*\*|```|`[^`\n]+`|^>\s|^#{1,4}\s)", re.MULTILINE)
+
+
+def parse_ai_reply_markup(raw_text: str) -> dict[str, Any]:
+    """解析 AI 回复末尾可选的 <keyboard> 与 <next_greet_minutes> 标签，返回净化后的正文与富媒体结构"""
+    text = str(raw_text or "").strip()
+    keyboard = None
+    next_greet_minutes = None
+
+    # 1. 提取下次打招呼时间标签
+    m_min = _NEXT_GREET_MIN_RE.search(text)
+    if m_min:
+        try:
+            next_greet_minutes = max(MIN_GREET_MINUTES, min(MAX_GREET_MINUTES, int(m_min.group(1))))
+        except Exception:
+            next_greet_minutes = None
+        text = _NEXT_GREET_MIN_RE.sub("", text)
+
+    m_hr = _NEXT_GREET_HOUR_RE.search(text)
+    if m_hr:
+        if next_greet_minutes is None:
+            try:
+                mins = int(float(m_hr.group(1)) * 60)
+                next_greet_minutes = max(MIN_GREET_MINUTES, min(MAX_GREET_MINUTES, mins))
+            except Exception:
+                next_greet_minutes = None
+        text = _NEXT_GREET_HOUR_RE.sub("", text)
+
+    # 2. 提取可选 <keyboard> 标签
+    m_kb = _KEYBOARD_TAG_RE.search(text)
+    if m_kb:
+        raw_kb = m_kb.group(1).strip()
+        text = _KEYBOARD_TAG_RE.sub("", text)
+        try:
+            parsed_rows = json.loads(raw_kb)
+            if isinstance(parsed_rows, list):
+                button_rows = []
+                for row in parsed_rows[:2]:
+                    if not isinstance(row, list):
+                        continue
+                    clean_row = []
+                    for btn in row[:3]:
+                        label, data = "", ""
+                        if isinstance(btn, str):
+                            if "|" in btn:
+                                label, data = btn.split("|", 1)
+                            else:
+                                label, data = btn, btn
+                        elif isinstance(btn, dict):
+                            label = str(btn.get("label") or "")
+                            data = str(btn.get("data") or label)
+                        label = label.strip()[:12]
+                        data = data.strip()[:60]
+                        if label and data:
+                            clean_row.append((label, data))
+                    if clean_row:
+                        button_rows.append(clean_row)
+                if button_rows:
+                    keyboard = _build_keyboard(button_rows)
+        except Exception as e:
+            _logger.warning(f"[ChatMarkup] 解析 AI <keyboard> 标签失败，已忽略: {e}")
+
+    text = text.strip()
+    has_md = bool(keyboard) or bool(_MARKDOWN_HINT_RE.search(text))
+    return {
+        "text": text,
+        "msg_type": 2 if has_md else 0,
+        "keyboard": keyboard,
+        "next_greet_minutes": next_greet_minutes,
+    }
+
+
+def _build_error_reply_with_keyboard(err_text: str, error_type: str | None = None) -> dict[str, Any]:
+    """针对限额、超时、对话限制等错误构造带重试与切换模型按钮的 msg_type=2 回复"""
+    title_map = {
+        "quota_exceeded": "⏳ **对话额度/频率受限**",
+        "timeout": "⌛ **请求响应超时**",
+        "dialog_restricted": "🚧 **触发对话限制**",
+        "server_busy": "🔄 **服务暂时繁忙**",
+        "network_error": "📡 **网络连接波动**",
+        "auth_error": "🔑 **服务认证异常**",
+    }
+    title = title_map.get(error_type or "", "⚠️ **对话请求失败**")
+    md_content = f"{title}\n{err_text}\n\n💡 可点击下方按钮重试或切换模型线路："
+    kb = [
+        [("🔄重试", "#chat retry"), ("🔀切换模型", "#chat model list")],
+    ]
+    res = _format_md(md_content, kb)
+    res["ok"] = False
+    res["text"] = md_content
+    res["usage"] = None
+    res["error_type"] = error_type
+    return res
+
+
+def affection_to_label(score: int) -> str:
+    """将好感度数值（0~100）映射为关系阶段描述"""
+    val = max(0, min(100, int(score)))
+    if val < 20:
+        return "陌生"
+    if val < 40:
+        return "刚认识"
+    if val < 60:
+        return "熟悉"
+    if val < 80:
+        return "亲近"
+    return "羁绊"
+
+
+def _format_ts_prefix(ts_iso: str) -> str:
+    """将 ISO 时间字符串格式化为 [YYYY-MM-DD HH:MM] 前缀"""
+    s = str(ts_iso or "").strip()
+    if len(s) >= 16:
+        return f"[{s[:16].replace('T', ' ')}] "
+    return ""
 # 单张/单条消息图片 OCR 最大保留字符数
 MAX_OCR_TEXT_LEN = 800
 # 单条消息最多进行 OCR 的图片数量
@@ -420,6 +546,15 @@ class ChatSystem:
                 "total_tokens": 0,
                 "calls": 0,
             },
+            "mood": DEFAULT_MOOD,
+            "affection": DEFAULT_AFFECTION,
+            "forced_scene": "",
+            "model": "default",
+            "pending_retry": None,
+            "greeting_enabled": True,
+            "next_greet_at": 0.0,
+            "last_greet_at": 0.0,
+            "last_user_active_at": 0.0,
             "quota_cooldown_until": 0,
         }
 
@@ -452,11 +587,53 @@ class ChatSystem:
                             session["user_names"] = {}
                         if not isinstance(session.get("history"), list):
                             session["history"] = []
+                        if not str(session.get("mood") or "").strip():
+                            session["mood"] = DEFAULT_MOOD
+                        try:
+                            session["affection"] = max(
+                                0, min(100, int(session.get("affection", DEFAULT_AFFECTION)))
+                            )
+                        except (ValueError, TypeError):
+                            session["affection"] = DEFAULT_AFFECTION
+                        if not isinstance(session.get("forced_scene"), str):
+                            session["forced_scene"] = ""
+                        if not str(session.get("model") or "").strip():
+                            session["model"] = "default"
+                        if "greeting_enabled" not in session:
+                            session["greeting_enabled"] = True
+                        for ts_key in ("next_greet_at", "last_greet_at", "last_user_active_at"):
+                            try:
+                                session[ts_key] = float(session.get(ts_key, 0.0) or 0.0)
+                            except (ValueError, TypeError):
+                                session[ts_key] = 0.0
                 except Exception as e:
                     _logger.error(f"[ChatSystem] 加载会话文件失败 ({session_key}): {e}")
 
             self._sessions[session_key] = session
             return session
+
+    def _append_context_note(
+        self, session_key: str, session: dict[str, Any], note_text: str, sender_openid: str = "SYSTEM"
+    ) -> None:
+        """将状态/场景变化记录进当前会话历史上下文中，方便模型感知与后续摘要回忆"""
+        note = str(note_text or "").strip()
+        if not note:
+            return
+        history = list(session.get("history", []))
+        history.append(
+            {
+                "role": "user",
+                "content": note,
+                "sender": normalize_id(sender_openid) or "SYSTEM",
+                "timestamp": datetime.now().isoformat(),
+                "passive": True,
+            }
+        )
+        max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
+        if len(history) > max_hist and not session.get("auto_compress", True):
+            history = history[-max_hist:]
+        session["history"] = history
+        self._save_session(session_key, session)
 
     def _save_session(self, session_key: str, session: dict[str, Any]) -> None:
         with self._lock:
@@ -710,6 +887,7 @@ class ChatSystem:
             history_messages=to_compress,
             existing_memories=existing_memories,
             previous_summary=prev_summary,
+            model=zGemini.resolve_model_id(session.get("model")),
         )
 
         if not res.get("ok"):
@@ -773,8 +951,10 @@ class ChatSystem:
         group_id: str = "",
         is_c2c: bool = False,
         batched_messages: list[dict[str, str]] | None = None,
+        bypass_cooldown: bool = False,
+        prebuilt_user_content: str | None = None,
     ) -> dict[str, Any]:
-        """将非指令文本（或 5s 合并消息批次）交由底层模型回复，过滤纯表情，维护 200 条上下文与自动压缩"""
+        """将非指令文本（或 5s 合并消息批次）交由底层模型回复，支持 Markdown/Keyboard、错误重试与模型切换"""
         allowed, reason = self.can_use_chat(
             sender_openid, group_id=group_id, is_c2c=is_c2c
         )
@@ -786,65 +966,77 @@ class ChatSystem:
 
         skey = self.get_session_key(sender_openid, group_id, is_c2c)
         session = self._load_session(skey)
-
-        now_ts = time.time()
-        cooldown_until = float(session.get("quota_cooldown_until", 0) or 0)
-        if now_ts < cooldown_until:
-            remain = int(cooldown_until - now_ts) + 1
-            _logger.info(f"[ChatSystem] 会话处于额度冷却中 | session={skey} | remain={remain}s")
-            return {
-                "ok": False,
-                "text": f"刚刚聊太累啦，还在回气中（约 {remain} 秒后再找我说话吧~）",
-                "usage": None,
-            }
+        is_group = (not is_c2c) and bool(group_id)
 
         # 整理本次待发送的用户输入（自动过滤 QQ 表情标签与不可查看占位消息）
         raw_items: list[dict[str, str]] = []
-        if batched_messages:
-            for item in batched_messages:
-                cleaned = strip_qq_faces(item.get("text", ""))
+        if prebuilt_user_content is not None:
+            user_content = str(prebuilt_user_content).strip()
+            c2c_user_name = "" if is_group else self.get_user_display_name(session, sender_openid)
+            if not user_content:
+                return {"ok": False, "text": "", "usage": None, "skipped": True}
+        else:
+            if batched_messages:
+                for item in batched_messages:
+                    cleaned = strip_qq_faces(item.get("text", ""))
+                    if cleaned and not is_unviewable_message(cleaned):
+                        raw_items.append(
+                            {
+                                "sender_openid": item.get("sender_openid") or sender_openid,
+                                "sender_nickname": item.get("sender_nickname") or "",
+                                "text": cleaned,
+                            }
+                        )
+            elif user_text:
+                cleaned = strip_qq_faces(user_text)
                 if cleaned and not is_unviewable_message(cleaned):
                     raw_items.append(
                         {
-                            "sender_openid": item.get("sender_openid") or sender_openid,
-                            "sender_nickname": item.get("sender_nickname") or "",
+                            "sender_openid": sender_openid,
+                            "sender_nickname": "",
                             "text": cleaned,
                         }
                     )
-        elif user_text:
-            cleaned = strip_qq_faces(user_text)
-            if cleaned and not is_unviewable_message(cleaned):
-                raw_items.append(
-                    {
-                        "sender_openid": sender_openid,
-                        "sender_nickname": "",
-                        "text": cleaned,
-                    }
+
+            if not raw_items:
+                _logger.info(f"[ChatSystem] 过滤纯表情/空消息/不可查看消息，跳过回复 | session={skey}")
+                return {"ok": False, "text": "", "usage": None, "skipped": True}
+
+            # 格式化本轮用户输入
+            if is_group:
+                formatted_lines = []
+                for item in raw_items:
+                    uid = normalize_id(item["sender_openid"])
+                    display_name = self.get_user_display_name(
+                        session, uid, fallback_nickname=item.get("sender_nickname", "")
+                    )
+                    speaker = display_name if display_name else f"群友{uid[-4:]}"
+                    formatted_lines.append(f"[{speaker}]: {item['text']}")
+                user_content = "\n".join(formatted_lines)
+                c2c_user_name = ""
+            else:
+                user_content = "\n".join([item["text"] for item in raw_items])
+                fallback_nick = raw_items[-1].get("sender_nickname", "") if raw_items else ""
+                c2c_user_name = self.get_user_display_name(
+                    session, sender_openid, fallback_nickname=fallback_nick
                 )
 
-        if not raw_items:
-            _logger.info(f"[ChatSystem] 过滤纯表情/空消息/不可查看消息，跳过回复 | session={skey}")
-            return {"ok": False, "text": "", "usage": None, "skipped": True}
-
-        is_group = (not is_c2c) and bool(group_id)
-
-        # 格式化本轮用户输入
-        if is_group:
-            formatted_lines = []
-            for item in raw_items:
-                uid = normalize_id(item["sender_openid"])
-                display_name = self.get_user_display_name(
-                    session, uid, fallback_nickname=item.get("sender_nickname", "")
-                )
-                speaker = display_name if display_name else f"群友{uid[-4:]}"
-                formatted_lines.append(f"[{speaker}]: {item['text']}")
-            user_content = "\n".join(formatted_lines)
-            c2c_user_name = ""
-        else:
-            user_content = "\n".join([item["text"] for item in raw_items])
-            fallback_nick = raw_items[-1].get("sender_nickname", "") if raw_items else ""
-            c2c_user_name = self.get_user_display_name(
-                session, sender_openid, fallback_nickname=fallback_nick
+        now_ts = time.time()
+        cooldown_until = float(session.get("quota_cooldown_until", 0) or 0)
+        if not bypass_cooldown and now_ts < cooldown_until:
+            remain = int(cooldown_until - now_ts) + 1
+            session["pending_retry"] = {
+                "user_content": user_content,
+                "sender_openid": normalize_id(sender_openid),
+                "group_id": normalize_id(group_id),
+                "is_c2c": bool(is_c2c),
+                "timestamp": datetime.now().isoformat(),
+            }
+            self._save_session(skey, session)
+            _logger.info(f"[ChatSystem] 会话处于额度冷却中 | session={skey} | remain={remain}s")
+            return _build_error_reply_with_keyboard(
+                f"刚刚聊太累啦，还在回气中（约 {remain} 秒后恢复，也可直接点击重试或切换模型线路~）",
+                error_type="quota_exceeded",
             )
 
         max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
@@ -861,33 +1053,61 @@ class ChatSystem:
                 # 压缩失败时降级裁剪，避免上下文无限增长
                 history = history[-max_hist:]
 
-        messages_for_api = [
-            {"role": m.get("role", "user"), "content": m.get("content", "")}
-            for m in history[-max_hist:]
-        ]
-        messages_for_api.append({"role": "user", "content": user_content})
+        messages_for_api = []
+        for m in history[-max_hist:]:
+            role = m.get("role", "user")
+            content = m.get("content", "")
+            if role == "user":
+                ts_prefix = _format_ts_prefix(m.get("timestamp", ""))
+                messages_for_api.append({"role": role, "content": f"{ts_prefix}{content}"})
+            else:
+                messages_for_api.append({"role": role, "content": content})
+
+        now_dt = datetime.now()
+        current_time_str = zGemini.format_current_time_context(now_dt)
+        # 在上下文末尾明确强调最新消息，避免模型过度聚焦较早的上文
+        messages_for_api.append(
+            {
+                "role": "user",
+                "content": (
+                    f"【最新消息 | {now_dt.strftime('%Y-%m-%d %H:%M')}】"
+                    f"（请重点直接回应以下最新发言，历史消息仅作背景参考）\n{user_content}"
+                ),
+            }
+        )
 
         persona_cfg = session.get("persona", {})
+        cur_mood = str(session.get("mood") or DEFAULT_MOOD)
+        cur_affection = max(0, min(100, int(session.get("affection", DEFAULT_AFFECTION))))
+        cur_scene = str(session.get("forced_scene") or "")
+        effective_model = zGemini.resolve_model_id(session.get("model"))
         system_instruction = zGemini.build_system_instruction(
             persona_cfg=persona_cfg,
             user_name=c2c_user_name,
             history_summary=session.get("history_summary", ""),
             is_group=is_group,
+            current_time=current_time_str,
+            mood=cur_mood,
+            affection=cur_affection,
+            affection_label=affection_to_label(cur_affection),
+            forced_scene=cur_scene,
         )
 
         _logger.info(
-            f"[ChatSystem] 发起对话 | session={skey} | batch_size={len(raw_items)} | history_len={len(history)} | input_len={len(user_content)}"
+            f"[ChatSystem] 发起对话 | session={skey} | model={session.get('model', 'default')} | batch_size={len(raw_items) or 1} | history_len={len(history)} | mood={cur_mood} | affection={cur_affection} | scene={cur_scene or '自由'} | input_len={len(user_content)}"
         )
 
         result = zGemini.chat_gemini(
             messages=messages_for_api,
             system_instruction=system_instruction,
+            model=effective_model,
         )
 
         if result.get("ok"):
-            reply_text = result.get("text", "")
+            parsed = parse_ai_reply_markup(result.get("text", ""))
+            reply_text = parsed["text"]
             usage = result.get("usage")
-            now_iso = datetime.now().isoformat()
+            now_iso = now_dt.isoformat()
 
             history.append(
                 {
@@ -906,8 +1126,17 @@ class ChatSystem:
                 }
             )
 
-            # 写入历史并记录 Token
+            # 写入历史、柔和增长好感度、清空待重试缓存并更新活跃/打招呼时间
             session["history"] = history
+            session["affection"] = min(100, cur_affection + 1)
+            session["pending_retry"] = None
+            session["quota_cooldown_until"] = 0
+            session["last_user_active_at"] = now_ts
+            if session.get("greeting_enabled", True):
+                if parsed.get("next_greet_minutes"):
+                    session["next_greet_at"] = now_ts + parsed["next_greet_minutes"] * 60
+                elif float(session.get("next_greet_at", 0.0) or 0.0) <= now_ts:
+                    session["next_greet_at"] = now_ts + DEFAULT_GREET_MINUTES * 60
             self._record_usage(session, usage)
 
             # 若本轮写入后超过上限且未开启自动压缩，做硬裁剪保护
@@ -916,23 +1145,198 @@ class ChatSystem:
 
             self._save_session(skey, session)
             _logger.info(
-                f"[ChatSystem] 对话完成 | session={skey} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
+                f"[ChatSystem] 对话完成 | session={skey} | msg_type={parsed['msg_type']} | has_kb={bool(parsed['keyboard'])} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
             )
-            return {"ok": True, "text": reply_text, "usage": usage}
+            res_dict: dict[str, Any] = {
+                "ok": True,
+                "text": reply_text,
+                "content": reply_text,
+                "msg_type": parsed["msg_type"],
+                "usage": usage,
+            }
+            if parsed["keyboard"]:
+                res_dict["keyboard"] = parsed["keyboard"]
+            return res_dict
 
-        if result.get("error_type") == "quota_exceeded":
+        # 错误处理：记录待重试消息，返回带 keyboard 的提示
+        err_type = result.get("error_type")
+        if err_type == "quota_exceeded":
             session["quota_cooldown_until"] = time.time() + QUOTA_COOLDOWN_SECONDS
-            self._save_session(skey, session)
             _logger.warning(
                 f"[ChatSystem] 触发 API 额度上限，进入 {QUOTA_COOLDOWN_SECONDS}s 冷却 | session={skey}"
             )
-
-        return {
-            "ok": False,
-            "text": result.get("text", "刚刚走神了一下，稍后再试试吧~"),
-            "usage": None,
-            "error_type": result.get("error_type"),
+        session["pending_retry"] = {
+            "user_content": user_content,
+            "sender_openid": normalize_id(sender_openid),
+            "group_id": normalize_id(group_id),
+            "is_c2c": bool(is_c2c),
+            "timestamp": datetime.now().isoformat(),
         }
+        self._save_session(skey, session)
+
+        return _build_error_reply_with_keyboard(
+            result.get("text", "刚刚走神了一下，可以点下方按钮重试或切换模型线路~"),
+            error_type=err_type,
+        )
+
+    # =========================================================================
+    # 主动打招呼（由 AI 自主决定下次打招呼时间，请求失败则放弃）
+    # =========================================================================
+    def _parse_session_key(self, session_key: str) -> tuple[bool, str]:
+        """从 session_key 解析 (is_c2c, target_id)"""
+        if session_key.startswith("c2c_"):
+            return True, session_key[4:]
+        if session_key.startswith("group_"):
+            return False, session_key[6:]
+        return True, session_key
+
+    def get_due_greeting_sessions(self, now_ts: float | None = None) -> list[str]:
+        """扫描已持久化与内存中的活跃会话，找出到达主动打招呼时间的 session_key 列表"""
+        now = float(now_ts if now_ts is not None else time.time())
+        keys = set(self._sessions.keys())
+        try:
+            if os.path.isdir(self.chat_dir):
+                for fname in os.listdir(self.chat_dir):
+                    if fname.endswith(".json"):
+                        keys.add(fname[:-5])
+        except Exception as e:
+            _logger.warning(f"[ChatGreet] 扫描会话目录失败: {e}")
+
+        due: list[str] = []
+        for skey in sorted(keys):
+            session = self._load_session(skey)
+            if not session.get("active", False):
+                continue
+            if not session.get("greeting_enabled", True):
+                continue
+            next_at = float(session.get("next_greet_at", 0.0) or 0.0)
+            if next_at > 0 and now >= next_at:
+                due.append(skey)
+        return due
+
+    def generate_proactive_greeting(
+        self, session_key: str, force: bool = False
+    ) -> dict[str, Any]:
+        """生成一条主动打招呼消息，并由 AI 决定下次打招呼的时间；请求失败则直接放弃"""
+        is_c2c, target_id = self._parse_session_key(session_key)
+        sender_openid = target_id if is_c2c else ""
+        group_id = "" if is_c2c else target_id
+
+        allowed, reason = self.can_use_chat(
+            sender_openid=sender_openid, group_id=group_id, is_c2c=is_c2c
+        )
+        if not allowed:
+            return {"ok": False, "abandoned": True, "reason": reason}
+
+        session = self._load_session(session_key)
+        if not force and (
+            not session.get("active", False) or not session.get("greeting_enabled", True)
+        ):
+            return {"ok": False, "abandoned": True, "reason": "inactive_or_disabled"}
+
+        now_ts = time.time()
+        now_dt = datetime.now()
+        current_time_str = zGemini.format_current_time_context(now_dt)
+        is_group = not is_c2c
+        c2c_user_name = "" if is_group else self.get_user_display_name(session, target_id)
+
+        max_hist = int(session.get("max_history", MAX_CHAT_HISTORY) or MAX_CHAT_HISTORY)
+        history = list(session.get("history", []))
+        recent_for_api = []
+        for m in history[-min(30, max_hist) :]:
+            role = m.get("role", "user")
+            content = m.get("content", "")
+            if role == "user":
+                recent_for_api.append({"role": role, "content": f"{_format_ts_prefix(m.get('timestamp', ''))}{content}"})
+            else:
+                recent_for_api.append({"role": role, "content": content})
+
+        greet_trigger = (
+            f"【系统触发：主动打招呼 | 当前时间 {current_time_str}】\n"
+            "现在有一段时间没聊了，请顺着当前现实时间（比如早安/饭点/摸鱼/深夜等）、你现在的心情、好感度和当前场景，"
+            "发一句轻松自然、不尴尬、不刻意的主动打招呼或随口分享一个小念头（1~2 句即可，像朋友突然冒个泡）。\n"
+            "同时，请你在回复最末尾附加标签 `<next_greet_minutes>整数</next_greet_minutes>`，"
+            f"由你自主决定下一次主动打招呼的间隔分钟数（范围 {MIN_GREET_MINUTES}~{MAX_GREET_MINUTES}，例如白天常聊可设 180~360，深夜可设 480~720 避开睡觉时间）。"
+        )
+        recent_for_api.append({"role": "user", "content": greet_trigger})
+
+        persona_cfg = session.get("persona", {})
+        cur_mood = str(session.get("mood") or DEFAULT_MOOD)
+        cur_affection = max(0, min(100, int(session.get("affection", DEFAULT_AFFECTION))))
+        cur_scene = str(session.get("forced_scene") or "")
+        effective_model = zGemini.resolve_model_id(session.get("model"))
+        system_instruction = zGemini.build_system_instruction(
+            persona_cfg=persona_cfg,
+            user_name=c2c_user_name,
+            history_summary=session.get("history_summary", ""),
+            is_group=is_group,
+            current_time=current_time_str,
+            mood=cur_mood,
+            affection=cur_affection,
+            affection_label=affection_to_label(cur_affection),
+            forced_scene=cur_scene,
+        )
+
+        _logger.info(f"[ChatGreet] 触发主动打招呼请求 | session={session_key} | model={session.get('model', 'default')}")
+        result = zGemini.chat_gemini(
+            messages=recent_for_api,
+            system_instruction=system_instruction,
+            model=effective_model,
+        )
+
+        if not result.get("ok"):
+            # 请求失败则放弃本次打招呼，延后下次检查避免死循环
+            session["next_greet_at"] = now_ts + DEFAULT_GREET_MINUTES * 60
+            self._save_session(session_key, session)
+            _logger.warning(
+                f"[ChatGreet] 主动打招呼请求失败，已放弃本次打招呼 | session={session_key} | err={result.get('error_type')}"
+            )
+            return {
+                "ok": False,
+                "abandoned": True,
+                "error_type": result.get("error_type"),
+            }
+
+        parsed = parse_ai_reply_markup(result.get("text", ""))
+        reply_text = parsed["text"]
+        if not reply_text:
+            session["next_greet_at"] = now_ts + DEFAULT_GREET_MINUTES * 60
+            self._save_session(session_key, session)
+            _logger.warning(f"[ChatGreet] 主动打招呼返回空内容，已放弃 | session={session_key}")
+            return {"ok": False, "abandoned": True}
+
+        next_mins = parsed["next_greet_minutes"] or DEFAULT_GREET_MINUTES
+        session["last_greet_at"] = now_ts
+        session["next_greet_at"] = now_ts + next_mins * 60
+        history.append(
+            {
+                "role": "assistant",
+                "content": reply_text,
+                "sender": "BOT",
+                "timestamp": now_dt.isoformat(),
+                "proactive_greeting": True,
+            }
+        )
+        session["history"] = history
+        self._record_usage(session, result.get("usage"))
+        self._save_session(session_key, session)
+
+        _logger.info(
+            f"[ChatGreet] 主动打招呼生成成功 | session={session_key} | next_in={next_mins}min | preview={reply_text[:40]!r}"
+        )
+        res_dict: dict[str, Any] = {
+            "ok": True,
+            "text": reply_text,
+            "content": reply_text,
+            "msg_type": parsed["msg_type"],
+            "is_c2c": is_c2c,
+            "target_id": target_id,
+            "next_greet_minutes": next_mins,
+            "usage": result.get("usage"),
+        }
+        if parsed["keyboard"]:
+            res_dict["keyboard"] = parsed["keyboard"]
+        return res_dict
 
     # =========================================================================
     # #chat 指令分发处理
@@ -961,6 +1365,8 @@ class ChatSystem:
                 return _format_md(reason)
 
             session["active"] = True
+            if session.get("greeting_enabled", True) and float(session.get("next_greet_at", 0.0) or 0.0) <= time.time():
+                session["next_greet_at"] = time.time() + DEFAULT_GREET_MINUTES * 60
             self._save_session(skey, session)
 
             persona = session["persona"]
@@ -1090,6 +1496,153 @@ class ChatSystem:
         if sub in ("memory", "mem", "记忆", "印象"):
             return self._handle_memory_cmd(parts[2:], skey, session)
 
+        # 10.5 #chat mood / #chat 心情
+        if sub in ("mood", "心情"):
+            arg_str = " ".join(parts[2:]).strip()
+            if not arg_str:
+                cur_mood = session.get("mood") or DEFAULT_MOOD
+                return _format_md(
+                    f"🎭 **当前心情**：`{cur_mood}`\n"
+                    "发送 `#chat mood <心情>` 可设置心情（如：`#chat mood 开心`、`#chat mood 慵懒`），发送 `#chat mood reset` 恢复默认。",
+                    [[("😊开心", "#chat mood 开心"), ("😌平静", "#chat mood 平静"), ("😴慵懒", "#chat mood 慵懒")]],
+                )
+            if arg_str.lower() in ("reset", "default", "重置", "默认"):
+                new_mood = DEFAULT_MOOD
+            else:
+                new_mood = arg_str[:20]
+            session["mood"] = new_mood
+            self._append_context_note(
+                skey, session, f"[状态变化：当前心情变为「{new_mood}」]", sender_openid
+            )
+            _logger.info(f"[ChatSystem] 切换心情 | session={skey} | mood={new_mood}")
+            return _format_md(f"✅ 已将当前心情设为：**{new_mood}**（已记入聊天上下文）")
+
+        # 10.6 #chat affection / #chat 好感 / #chat 好感度
+        if sub in ("affection", "like", "好感", "好感度"):
+            arg_str = parts[2].strip() if len(parts) > 2 else ""
+            cur_aff = int(session.get("affection", DEFAULT_AFFECTION))
+            if not arg_str:
+                return _format_md(
+                    f"💖 **当前好感度**：`{cur_aff}/100`（关系阶段：**{affection_to_label(cur_aff)}**）\n"
+                    "发送 `#chat affection <0-100>` 可调整数值，发送 `#chat affection reset` 重置为 50。"
+                )
+            if arg_str.lower() in ("reset", "default", "重置", "默认"):
+                new_aff = DEFAULT_AFFECTION
+            elif arg_str.lstrip("+-").isdigit():
+                val = int(arg_str)
+                if arg_str.startswith(("+", "-")):
+                    new_aff = max(0, min(100, cur_aff + val))
+                else:
+                    new_aff = max(0, min(100, val))
+            else:
+                return _format_md("⚠️ 请输入 0~100 的整数或 `+5`/`-5`，例如：`#chat affection 75`")
+            session["affection"] = new_aff
+            label = affection_to_label(new_aff)
+            self._append_context_note(
+                skey, session, f"[状态变化：当前好感度变为 {new_aff}/100（{label}）]", sender_openid
+            )
+            _logger.info(f"[ChatSystem] 调整好感度 | session={skey} | affection={new_aff}")
+            return _format_md(f"💖 已将好感度调整为：**{new_aff}/100**（{label}，已记入聊天上下文）")
+
+        # 10.7 #chat scene / #chat 场景（强制切换场景，支持取消）
+        if sub in ("scene", "场景"):
+            scene_arg = " ".join(parts[2:]).strip()
+            if not scene_arg:
+                cur_scene = session.get("forced_scene") or ""
+                if cur_scene:
+                    return _format_md(
+                        f"🎬 **当前强制场景（已锁定）**：\n> {cur_scene}\n\n"
+                        "发送 `#chat scene <新场景>` 切换，或发送 `#chat scene off` 取消强制场景。",
+                        [[("🔓取消强制场景", "#chat scene off"), ("📊聊天状态", "#chat status")]],
+                    )
+                return _format_md(
+                    "🎬 **当前场景模式**：自由/灵活日常场景（未锁定）\n"
+                    "发送 `#chat scene <场景描述>` 可强制切换场景，例如：`#chat scene 深夜海边散步`",
+                    [[("📊聊天状态", "#chat status")]],
+                )
+            if scene_arg.lower() in ("off", "cancel", "clear", "none", "reset", "取消", "关闭", "自由", "默认"):
+                session["forced_scene"] = ""
+                self._append_context_note(
+                    skey, session, "[场景切换已取消：恢复自由灵活日常场景]", sender_openid
+                )
+                _logger.info(f"[ChatSystem] 取消强制场景 | session={skey}")
+                return _format_md(
+                    "🔓 **已取消强制场景**，恢复自由灵活的日常场景模式（已记入聊天上下文）。",
+                    [[("📊聊天状态", "#chat status")]],
+                )
+            new_scene = scene_arg[:120]
+            session["forced_scene"] = new_scene
+            self._append_context_note(
+                skey, session, f"[强制场景切换：当前场景已切换为「{new_scene}」]", sender_openid
+            )
+            _logger.info(f"[ChatSystem] 强制切换场景 | session={skey} | scene={new_scene}")
+            return _format_md(
+                f"🎬 **已强制切换场景**：\n> {new_scene}\n\n（已记入聊天上下文，随时可发送 `#chat scene off` 取消）",
+                [[("🔓取消强制场景", "#chat scene off"), ("📊聊天状态", "#chat status")]],
+            )
+
+        # 10.8 #chat retry / #chat 重试（重试上次因限额/超时/限制失败的消息）
+        if sub in ("retry", "重试"):
+            pending = session.get("pending_retry")
+            if not isinstance(pending, dict) or not pending.get("user_content"):
+                return _format_md("ℹ️ 当前没有待重试的失败消息哦~")
+            _logger.info(f"[ChatSystem] 执行 #chat retry | session={skey}")
+            res = self.chat_reply(
+                sender_openid=pending.get("sender_openid") or sender_openid,
+                group_id=pending.get("group_id") or group_id,
+                is_c2c=bool(pending.get("is_c2c", is_c2c)),
+                bypass_cooldown=True,
+                prebuilt_user_content=pending["user_content"],
+            )
+            if isinstance(res, dict) and (res.get("msg_type") == 2 or res.get("keyboard")):
+                return res
+            return res.get("text", "") if isinstance(res, dict) else str(res)
+
+        # 10.9 #chat model / #chat 模型（切换底层模型线路）
+        if sub in ("model", "models", "模型", "线路"):
+            return self._handle_model_cmd(parts[2:], skey, session)
+
+        # 10.10 #chat greet / #chat 打招呼（主动打招呼开关与状态）
+        if sub in ("greet", "greeting", "打招呼", "问候"):
+            g_act = parts[2].lower() if len(parts) > 2 else "status"
+            if g_act in ("on", "start", "1", "true", "开启"):
+                session["greeting_enabled"] = True
+                if float(session.get("next_greet_at", 0.0) or 0.0) <= time.time():
+                    session["next_greet_at"] = time.time() + DEFAULT_GREET_MINUTES * 60
+                self._save_session(skey, session)
+                return _format_md("🟢 **已开启主动打招呼！** 下次打招呼时间将由 AI 结合当前时间与聊天气氛自主决定。")
+            if g_act in ("off", "stop", "0", "false", "关闭"):
+                session["greeting_enabled"] = False
+                self._save_session(skey, session)
+                return _format_md("🔴 **已关闭主动打招呼。**")
+            if g_act in ("now", "test", "立即"):
+                res = self.generate_proactive_greeting(skey, force=True)
+                if not res.get("ok"):
+                    return _format_md("⚠️ 本次主动打招呼请求失败，已自动放弃。")
+                if res.get("msg_type") == 2 or res.get("keyboard"):
+                    return res
+                return res.get("text", "")
+            enabled = bool(session.get("greeting_enabled", True))
+            next_at = float(session.get("next_greet_at", 0.0) or 0.0)
+            next_str = (
+                datetime.fromtimestamp(next_at).strftime("%Y-%m-%d %H:%M")
+                if next_at > 0
+                else "待安排"
+            )
+            kb = [
+                [
+                    ("🔴关打招呼" if enabled else "🟢开打招呼", "#chat greet off" if enabled else "#chat greet on"),
+                    ("👋现在打招呼", "#chat greet now"),
+                ]
+            ]
+            return _format_md(
+                f"👋 **【主动打招呼状态】**\n"
+                f"• 开关状态：{'🟢 已开启' if enabled else '🔴 已关闭'}\n"
+                f"• 下次预计时间：`{next_str}`（由 AI 自主决定，请求失败自动放弃）\n"
+                "• 用法：`#chat greet on/off` 或 `#chat greet now`",
+                kb,
+            )
+
         # 11. #chat help
         if sub in ("help", "?", "帮助"):
             return self._render_help()
@@ -1103,6 +1656,8 @@ class ChatSystem:
                 group_id=group_id,
                 is_c2c=is_c2c,
             )
+            if isinstance(res, dict) and (res.get("msg_type") == 2 or res.get("keyboard")):
+                return res
             return res.get("text", "")
 
         return self._render_help()
@@ -1128,12 +1683,27 @@ class ChatSystem:
         )
         my_name = self.get_user_display_name(session, sender_openid) or "未设置"
         scope_label = "私聊独立鱼" if (is_c2c or not group_id) else "群聊独立鱼"
+        cur_mood = session.get("mood") or DEFAULT_MOOD
+        cur_aff = int(session.get("affection", DEFAULT_AFFECTION))
+        cur_scene = session.get("forced_scene") or "自由/灵活日常"
+        cur_model = zGemini.get_model_display_name(session.get("model"))
+        greet_on = bool(session.get("greeting_enabled", True))
+        next_greet_at = float(session.get("next_greet_at", 0.0) or 0.0)
+        greet_str = (
+            f"🟢 开启 (下次: {datetime.fromtimestamp(next_greet_at).strftime('%m-%d %H:%M')})"
+            if (greet_on and next_greet_at > 0)
+            else ("🟢 开启" if greet_on else "🔴 关闭")
+        )
 
         content = (
             f"💬 **【聊天状态 · {scope_label}】**\n"
             f"• 聊天开关：{mode_badge}\n"
             f"• 权限状态：{perm_badge}\n"
             f"• 角色名字：**{persona.get('name', '小肥鱼')}** ({custom_flag})\n"
+            f"• 当前线路：`{cur_model}`（`#chat model` 切换）\n"
+            f"• 心情与好感：`{cur_mood}` | 好感度 `{cur_aff}/100` ({affection_to_label(cur_aff)})\n"
+            f"• 当前场景：`{cur_scene}`\n"
+            f"• 主动打招呼：{greet_str}\n"
             f"• 你的名字：`{my_name}`（`#chat myname <名字>` 修改）\n"
             f"• 上下文记录：`{len(session.get('history', []))}/{max_hist}` 条 | 自动压缩：{auto_comp_badge}\n"
             f"• 长期记忆：`{len(persona.get('memories', []))}` 条 | 历史摘要：{'有' if session.get('history_summary') else '无'}\n"
@@ -1142,10 +1712,62 @@ class ChatSystem:
         )
         toggle_btn = ("🛑停止聊天", "#chat stop") if active else ("🚀开启聊天", "#chat start")
         kb = [
-            [toggle_btn, ("🗜️手动压缩", "#chat compress"), ("🧠记忆列表", "#chat memory list")],
-            [("🎭人设管理", "#chat persona list"), ("🪙Token查询", "#chat token"), ("❓帮助", "#chat help")],
+            [toggle_btn, ("🔀切换模型", "#chat model list"), ("🗜️手动压缩", "#chat compress")],
+            [("🎭人设管理", "#chat persona list"), ("👋主动打招呼", "#chat greet"), ("❓帮助", "#chat help")],
         ]
         return _format_md(content, kb)
+
+    def _handle_model_cmd(
+        self, m_args: list[str], skey: str, session: dict
+    ) -> dict:
+        action = m_args[0].lower() if m_args else "list"
+        cur_key = str(session.get("model") or "default")
+        has_pending = bool(isinstance(session.get("pending_retry"), dict) and session["pending_retry"].get("user_content"))
+
+        if action in ("list", "ls", "列表", "status"):
+            lines = [
+                "🔀 **【对话模型线路切换】**",
+                f"• 当前线路：`{zGemini.get_model_display_name(cur_key)}`",
+                "-----------------------------------",
+            ]
+            btns = []
+            for key, info in zGemini.MODEL_PRESETS.items():
+                mark = " ✅" if cur_key.lower() == key else ""
+                lines.append(f"• `{key}` - **{info['label']}**（{info['desc']}）{mark}")
+                btns.append((info["label"], f"#chat model use {key}"))
+            lines.append("\n💡 发送 `#chat model use <预设名>` 或 `#chat model set <自定义模型ID>` 切换")
+            kb = [btns[:3]]
+            if len(btns) > 3:
+                kb.append(btns[3:6])
+            if has_pending:
+                kb.append([("🔄重试上次消息", "#chat retry"), ("📊聊天状态", "#chat status")])
+            return _format_md("\n".join(lines), kb)
+
+        target_key = ""
+        if action in ("use", "select", "切换"):
+            target_key = m_args[1].strip() if len(m_args) > 1 else ""
+        elif action in ("set", "custom", "自定义"):
+            target_key = m_args[1].strip() if len(m_args) > 1 else ""
+        else:
+            target_key = m_args[0].strip()
+
+        if not target_key:
+            return _format_md("⚠️ 请指定要切换的模型线路，例：`#chat model use lite` 或 `#chat model list`")
+
+        lower_key = target_key.lower()
+        if action in ("use", "select", "切换") and lower_key not in zGemini.MODEL_PRESETS:
+            return _format_md(
+                f"⚠️ 未找到预设线路 `{target_key}`，可选：`{', '.join(zGemini.MODEL_PRESETS.keys())}`，或使用 `#chat model set <模型ID>` 自定义。"
+            )
+
+        session["model"] = lower_key if lower_key in zGemini.MODEL_PRESETS else target_key
+        # 切换模型后清空额度冷却，便于用户直接点击重试
+        session["quota_cooldown_until"] = 0
+        self._save_session(skey, session)
+        disp = zGemini.get_model_display_name(session["model"])
+        _logger.info(f"[ChatSystem] 切换模型线路 | session={skey} | model={session['model']}")
+        kb_row = [("🔄立即重试", "#chat retry"), ("📊聊天状态", "#chat status")] if has_pending else [("📊聊天状态", "#chat status")]
+        return _format_md(f"✅ 已切换对话线路为：**{disp}**", [kb_row])
 
     def _handle_persona_cmd(
         self, p_args: list[str], skey: str, session: dict
@@ -1286,6 +1908,12 @@ class ChatSystem:
             "• `#chat start` / `#chat stop` - 开启 / 停止聊天模式\n"
             "• `#chat status` - 查看聊天状态、人设、上下文与 Token 消耗\n"
             "• `#chat myname <名字>` - 自定义你自己的名字\n"
+            "• `#chat retry` - 重试上次因限额/超时/限制失败的对话\n"
+            "• `#chat model [list/use <线路>/set <ID>]` - 切换模型线路\n"
+            "• `#chat greet [on/off/now]` - 主动打招呼开关与状态\n"
+            "• `#chat mood <心情/reset>` - 查看或设置角色心情\n"
+            "• `#chat affection <0-100/reset>` - 查看或调整好感度\n"
+            "• `#chat scene <场景/off>` - 强制切换场景或取消锁定\n"
             "• `#chat persona list` - 查看并切换预设人设\n"
             "• `#chat persona set <描述>` - 自定义角色人设\n"
             "• `#chat persona name <角色名>` / `call <称呼>` - 自定义角色名与称呼\n"
