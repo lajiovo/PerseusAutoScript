@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>音乐管理中心 - Perseus</title>
+  <link rel="icon" href="/main/favicon2-128.ico" type="image/x-icon">
+  <link rel="stylesheet" href="music.css">
+</head>
+<body>
+  <div id="toastContainer" class="toast-container"></div>
+
+  <div class="container">
+    <!-- 顶部栏 -->
+    <header class="top-header">
+      <div class="header-left">
+        <div class="logo-badge">🎧</div>
+        <div>
+          <h1>音乐管理中心</h1>
+          <div class="dir-meta" id="dirMeta">
+            <span class="dir-chip" id="srcDirChip" title="导入/源文件目录">📥 源目录: 加载中...</span>
+            <span class="dir-chip" id="dstDirChip" title="导出/压缩后目录">📤 导出目录: 加载中...</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="status-pill" id="musicDlStatusPill" title="MusicDL 状态">MusicDL: 检查中</span>
+        <span class="status-pill" id="ffmStatusPill" title="FFMPEG 状态">FFMPEG: 空闲</span>
+        <button class="btn btn-success btn-sm" id="btnMusicDlToggle" onclick="toggleMusicDL()">🎵 启动 MusicDL</button>
+        <button class="btn btn-accent btn-sm" id="btnBatchFfm" onclick="runBatchFfm()">⚡ 批量压缩</button>
+        <button class="btn btn-primary btn-sm" onclick="openUploadModal()">⬆️ 上传音乐</button>
+        <button class="btn btn-ghost btn-sm" onclick="loadLibrary(false)" title="刷新列表">🔄 刷新</button>
+        <button class="btn btn-ghost btn-sm" onclick="loadLibrary(true)" title="忽略缓存重新扫描全部音频元数据">🧹 重扫</button>
+        <a class="btn btn-ghost btn-sm" href="/main/dash.html">🎛️ 控制台</a>
+        <a class="btn btn-ghost btn-sm" href="/main/index.html">🏠 主菜单</a>
+      </div>
+    </header>
+
+    <!-- KPI 概览 -->
+    <section class="kpi-grid">
+      <div class="card kpi-card">
+        <div class="kpi-label">曲目总数</div>
+        <div class="kpi-value" id="kpiTotalTracks">-</div>
+        <div class="kpi-sub" id="kpiTrackBreakdown">已配对 - · 待压缩 - · 仅压缩 -</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-label">源文件 / 压缩后体积</div>
+        <div class="kpi-value" id="kpiSizes">-</div>
+        <div class="kpi-sub" id="kpiBitrateInfo">目标码率: -</div>
+      </div>
+      <div class="card kpi-card kpi-highlight">
+        <div class="kpi-label">累计节省空间</div>
+        <div class="kpi-value" id="kpiSaved">-</div>
+        <div class="kpi-sub" id="kpiRatio">平均压缩率 -</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-label">歌手 / 专辑</div>
+        <div class="kpi-value" id="kpiMetaCount">-</div>
+        <div class="kpi-sub" id="kpiDurationTotal">总时长 -</div>
+      </div>
+    </section>
+
+    <!-- 视图导航与筛选工具栏 -->
+    <section class="card toolbar-card">
+      <div class="view-tabs" id="viewTabs">
+        <button class="tab-btn active" data-view="all">🎵 全部音乐</button>
+        <button class="tab-btn" data-view="albums">💿 分专辑</button>
+        <button class="tab-btn" data-view="artists">🎤 分歌手</button>
+        <button class="tab-btn" data-view="timeline">📅 创建时间</button>
+        <button class="tab-btn" data-view="ranking">🏆 压缩效果排行</button>
+      </div>
+
+      <div class="filter-bar">
+        <div class="search-box">
+          <input type="text" id="searchInput" placeholder="搜索歌名、歌手、专辑、文件名...">
+          <button class="clear-search hidden" id="btnClearSearch" onclick="clearSearch()">✕</button>
+        </div>
+
+        <div class="filter-pills" id="statusFilterPills">
+          <button class="pill active" data-status="all">全部</button>
+          <button class="pill" data-status="paired">已配对</button>
+          <button class="pill" data-status="src_only">待压缩(仅源)</button>
+          <button class="pill" data-status="dst_only">仅压缩</button>
+        </div>
+
+        <select id="artistFilter" class="select-input" title="按歌手筛选">
+          <option value="">全部歌手</option>
+        </select>
+
+        <select id="albumFilter" class="select-input" title="按专辑筛选">
+          <option value="">全部专辑</option>
+        </select>
+
+        <select id="sortSelect" class="select-input" title="排序方式">
+          <option value="created_desc">创建时间：最新优先</option>
+          <option value="created_asc">创建时间：最早优先</option>
+          <option value="saved_desc">压缩节省体积：最大优先</option>
+          <option value="saved_asc">压缩节省体积：最小优先</option>
+          <option value="ratio_desc">压缩率 %：最高优先</option>
+          <option value="ratio_asc">压缩率 %：最低优先</option>
+          <option value="src_size_desc">源文件大小：最大优先</option>
+          <option value="src_size_asc">源文件大小：最小优先</option>
+          <option value="dst_size_desc">压缩文件大小：最大优先</option>
+          <option value="dst_size_asc">压缩文件大小：最小优先</option>
+          <option value="title_asc">歌名：A → Z</option>
+          <option value="title_desc">歌名：Z → A</option>
+          <option value="artist_asc">歌手：A → Z</option>
+          <option value="album_asc">专辑：A → Z</option>
+          <option value="duration_desc">时长：最长优先</option>
+          <option value="duration_asc">时长：最短优先</option>
+        </select>
+      </div>
+
+      <div class="active-filter-banner hidden" id="activeFilterBanner">
+        <span id="activeFilterText"></span>
+        <button class="btn btn-ghost btn-xs" onclick="resetFilters()">清除筛选</button>
+      </div>
+    </section>
+
+    <!-- 主内容视图容器 -->
+    <main id="mainContent">
+      <!-- 1. 全部音乐列表 -->
+      <section id="viewAll" class="view-section">
+        <div class="list-header-bar">
+          <span id="resultCountLabel">共 0 首曲目</span>
+          <div class="list-header-actions">
+            <button class="btn btn-ghost btn-xs" onclick="playFilteredList('src')">▶ 播放当前列表(源)</button>
+            <button class="btn btn-ghost btn-xs" onclick="playFilteredList('dst')">▶ 播放当前列表(压)</button>
+          </div>
+        </div>
+        <div id="trackListContainer" class="track-list">
+          <div class="empty-state">正在扫描导入与导出文件夹...</div>
+        </div>
+      </section>
+
+      <!-- 2. 专辑视图 -->
+      <section id="viewAlbums" class="view-section hidden">
+        <div id="albumsGrid" class="group-grid"></div>
+      </section>
+
+      <!-- 3. 歌手视图 -->
+      <section id="viewArtists" class="view-section hidden">
+        <div id="artistsGrid" class="group-grid"></div>
+      </section>
+
+      <!-- 4. 创建时间分组视图 -->
+      <section id="viewTimeline" class="view-section hidden">
+        <div class="timeline-controls">
+          <button class="pill active" data-grain="day" onclick="setTimelineGrain('day')">按日分组</button>
+          <button class="pill" data-grain="month" onclick="setTimelineGrain('month')">按月分组</button>
+        </div>
+        <div id="timelineContainer" class="timeline-list"></div>
+      </section>
+
+      <!-- 5. 压缩效果排行 -->
+      <section id="viewRanking" class="view-section hidden">
+        <div class="card ranking-header-card">
+          <div>
+            <h2>🏆 压缩效果排行榜</h2>
+            <p class="text-sub">对比导入源文件与 FFMPEG 压缩后文件，看看哪首歌瘦身最猛！</p>
+          </div>
+          <div class="ranking-mode-switch">
+            <button class="pill active" id="rankBySaved" onclick="setRankingMode('saved')">💾 按节省体积 (MB)</button>
+            <button class="pill" id="rankByRatio" onclick="setRankingMode('ratio')">📉 按压缩率 (%)</button>
+          </div>
+        </div>
+        <div id="rankingContainer" class="ranking-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 底部固定简易播放器 -->
+  <div id="playerBar" class="player-bar hidden">
+    <div class="player-inner">
+      <div class="player-track-info">
+        <div class="player-cover" id="playerCover">🎵</div>
+        <div class="player-meta">
+          <div class="player-title-row">
+            <span class="player-title" id="playerTitle">未选择曲目</span>
+            <span class="version-badge" id="playerVersionBadge">源文件</span>
+          </div>
+          <div class="player-sub" id="playerSub">-</div>
+        </div>
+      </div>
+
+      <div class="player-controls-center">
+        <div class="player-buttons">
+          <button class="icon-btn" id="btnPlayMode" onclick="cyclePlayMode()" title="播放模式">🔁</button>
+          <button class="icon-btn" onclick="playPrev()" title="上一首">⏮️</button>
+          <button class="icon-btn play-main-btn" id="btnPlayPause" onclick="togglePlayPause()" title="播放/暂停">▶️</button>
+          <button class="icon-btn" onclick="playNext()" title="下一首">⏭️</button>
+          <button class="btn btn-xs btn-accent" id="btnSwitchVersion" onclick="switchPlayerVersion()" title="无缝切换源文件与压缩文件试听对比">🔄 切源/压</button>
+        </div>
+        <div class="player-progress-row">
+          <span class="time-label" id="playerCurrentTime">00:00</span>
+          <input type="range" id="playerSeek" class="seek-slider" min="0" max="100" value="0" step="0.1">
+          <span class="time-label" id="playerDuration">00:00</span>
+        </div>
+      </div>
+
+      <div class="player-controls-right">
+        <button class="icon-btn" id="btnMute" onclick="toggleMute()" title="静音">🔊</button>
+        <input type="range" id="playerVolume" class="volume-slider" min="0" max="1" step="0.02" value="0.85">
+        <a class="icon-btn" id="playerDownloadLink" href="#" title="下载当前播放文件">⬇️</a>
+        <button class="icon-btn" onclick="closePlayer()" title="收起播放器">✕</button>
+      </div>
+    </div>
+    <audio id="audioElement" preload="metadata"></audio>
+  </div>
+
+  <!-- 上传音乐弹窗 -->
+  <div id="uploadModal" class="modal-backdrop hidden" onclick="handleModalBackdropClick(event, 'uploadModal')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>⬆️ 上传音乐文件</h3>
+        <button class="icon-btn" onclick="closeUploadModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+          <div class="drop-icon">📂</div>
+          <div class="drop-text">点击选择或拖拽音频文件到此处</div>
+          <div class="drop-hint">支持 MP3 / FLAC / M4A / WAV / OGG / OPUS / AAC / WMA，支持多选</div>
+          <input type="file" id="fileInput" multiple accept=".mp3,.flac,.m4a,.wav,.ogg,.opus,.aac,.wma,audio/*" hidden>
+        </div>
+
+        <div id="selectedFilesList" class="selected-files-list hidden"></div>
+
+        <div class="upload-options">
+          <label class="option-row">
+            <span>上传目标目录</span>
+            <select id="uploadTarget" class="select-input">
+              <option value="src">📥 导入/源文件目录 (src)</option>
+              <option value="dst">📤 导出/压缩目录 (dst)</option>
+            </select>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="uploadOverwrite">
+            <span>允许覆盖同名文件</span>
+          </label>
+          <label class="checkbox-row" id="autoCompressRow">
+            <input type="checkbox" id="uploadAutoCompress" checked>
+            <span>上传 MP3 到源目录后立即用 FFMPEG 压缩</span>
+          </label>
+        </div>
+
+        <div id="uploadProgressWrap" class="progress-wrap hidden">
+          <div class="progress-bar"><div class="progress-fill" id="uploadProgressFill"></div></div>
+          <div class="progress-text" id="uploadProgressText">准备上传...</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeUploadModal()">取消</button>
+        <button class="btn btn-primary" id="btnStartUpload" onclick="startUpload()">开始上传</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除确认弹窗 -->
+  <div id="deleteModal" class="modal-backdrop hidden" onclick="handleModalBackdropClick(event, 'deleteModal')">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>🗑️ 删除音乐文件</h3>
+        <button class="icon-btn" onclick="closeDeleteModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="deleteModalTitle" class="delete-target-title"></p>
+        <p class="text-sub">请选择要删除的文件版本（删除后不可恢复）：</p>
+        <div class="delete-actions" id="deleteModalActions"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeDeleteModal()">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="music.js"></script>
+  <script src="/main/sakana-loader.js"></script>
+</body>
+</html>

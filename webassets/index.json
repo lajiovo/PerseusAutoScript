@@ -124,6 +124,14 @@
                 "url": "/main/watchans.html",
                 "code": "/main/watchasns.html",
                 "icon": "fa-solid fa-rotate"
+            },
+            {
+                "title": "Music Manager",
+                "tag": "Music",
+                "description": "音乐导入导出管理、压缩排行与播放",
+                "url": "/main/music.html",
+                "code": "/main/music.html",
+                "icon": "fa-solid fa-music"
             }
         ]
     },
