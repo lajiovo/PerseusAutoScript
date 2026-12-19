@@ -93,6 +93,14 @@ if is_bp_enabled("codestatus_bp"):
     except Exception as e:
         logger.error("加载 Blueprint [codestatus_bp] 失败: {}", e)
 
+if is_bp_enabled("git_bp"):
+    try:
+        from zGitApi import git_bp
+        app.register_blueprint(git_bp)
+        logger.success("成功加载并注册 Blueprint: git_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [git_bp] 失败: {}", e)
+
 if is_bp_enabled("ans_bp"):
     try:
         from zAnsApi import ans_bp

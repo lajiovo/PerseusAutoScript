@@ -1,4 +1,5 @@
 import os
+import copy
 import json
 import threading
 from flask import Blueprint, request, jsonify
@@ -124,4 +125,121 @@ def handle_reset_custom_index():
         "status": "ok",
         "message": "已重置为默认主页配置",
         "data": default_data
+    })
+
+
+def merge_incremental_from_default(current_sections, default_sections):
+    """
+    从默认 webassets/index.json 增量合并新增区域与卡片到当前配置中，
+    保留用户已有自定义区域与卡片，不覆盖、不删除已有项。
+    """
+    merged = copy.deepcopy(current_sections) if isinstance(current_sections, list) else []
+    section_map = {
+        sec.get("id"): sec
+        for sec in merged
+        if isinstance(sec, dict) and sec.get("id")
+    }
+
+    added_sections = 0
+    added_cards = 0
+    details = []
+
+    for default_sec in (default_sections or []):
+        if not isinstance(default_sec, dict):
+            continue
+        sec_id = default_sec.get("id")
+        if not sec_id:
+            continue
+
+        if sec_id not in section_map:
+            new_sec = copy.deepcopy(default_sec)
+            merged.append(new_sec)
+            section_map[sec_id] = new_sec
+            added_sections += 1
+            card_cnt = len(new_sec.get("cards", [])) if isinstance(new_sec.get("cards"), list) else 0
+            added_cards += card_cnt
+            details.append(f"新增区域 [{new_sec.get('name', sec_id)}] (+{card_cnt} 卡片)")
+        else:
+            target_sec = section_map[sec_id]
+            default_cards = default_sec.get("cards")
+            if isinstance(default_cards, list) and default_cards:
+                if not isinstance(target_sec.get("cards"), list):
+                    target_sec["cards"] = []
+                existing_urls = {
+                    str(c.get("url")).strip()
+                    for c in target_sec["cards"]
+                    if isinstance(c, dict) and c.get("url")
+                }
+                existing_titles = {
+                    str(c.get("title")).strip()
+                    for c in target_sec["cards"]
+                    if isinstance(c, dict) and c.get("title")
+                }
+                for d_card in default_cards:
+                    if not isinstance(d_card, dict):
+                        continue
+                    d_url = str(d_card.get("url") or "").strip()
+                    d_title = str(d_card.get("title") or "").strip()
+                    already_exists = (
+                        (d_url and d_url in existing_urls)
+                        or (not d_url and d_title and d_title in existing_titles)
+                    )
+                    if not already_exists:
+                        target_sec["cards"].append(copy.deepcopy(d_card))
+                        if d_url:
+                            existing_urls.add(d_url)
+                        if d_title:
+                            existing_titles.add(d_title)
+                        added_cards += 1
+                        details.append(f"[{target_sec.get('name', sec_id)}] 新增卡片: {d_title or d_url}")
+
+    stats = {
+        "added_sections": added_sections,
+        "added_cards": added_cards,
+        "details": details
+    }
+    return merged, stats
+
+
+@custom_bp.route("/index/merge", methods=["POST"])
+def handle_merge_custom_index():
+    """
+    POST /main/custom/index/merge: 从默认 webassets/index.json 增量读取新增内容。
+    支持可选参数:
+      - data: 前端当前草稿数组（未传则读取 servercache）
+      - save: 是否立即写入 servercache（默认 true）
+    """
+    payload = request.get_json(silent=True) or {}
+    should_save = True
+    current_data = None
+
+    if isinstance(payload, dict):
+        if "save" in payload:
+            should_save = bool(payload.get("save"))
+        if "data" in payload:
+            valid, err_msg = _validate_sections(payload["data"])
+            if not valid:
+                return jsonify({"status": "error", "message": err_msg}), 400
+            current_data = payload["data"]
+
+    if current_data is None:
+        current_data = load_custom_index()
+
+    default_data = _load_default_index()
+    merged_data, stats = merge_incremental_from_default(current_data, default_data)
+
+    if should_save and (stats["added_sections"] > 0 or stats["added_cards"] > 0):
+        if not save_custom_index(merged_data):
+            return jsonify({"status": "error", "message": "增量合并后写入 servercache 失败"}), 500
+
+    msg = (
+        f"增量读取完成：新增 {stats['added_sections']} 个区域、{stats['added_cards']} 张卡片"
+        if (stats["added_sections"] > 0 or stats["added_cards"] > 0)
+        else "当前配置已包含默认文件中的所有区域与卡片"
+    )
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "data": merged_data,
+        "stats": stats
     })
