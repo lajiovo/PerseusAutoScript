@@ -195,6 +195,14 @@ if is_bp_enabled("music_bp"):
     except Exception as e:
         logger.error("加载 Blueprint [music_bp] 失败: {}", e)
 
+if is_bp_enabled("watchface_bp"):
+    try:
+        from zWatchfaceApi import watchface_bp
+        app.register_blueprint(watchface_bp)
+        logger.success("成功加载并注册 Blueprint: watchface_bp")
+    except Exception as e:
+        logger.error("加载 Blueprint [watchface_bp] 失败: {}", e)
+
 # 监听端口
 LISTEN_PORT = get_config("pushserver.listen_port", default=25566)
 

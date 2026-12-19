@@ -132,6 +132,14 @@
                 "url": "/main/music.html",
                 "code": "/main/music.html",
                 "icon": "fa-solid fa-music"
+            },
+            {
+                "title": "Watchface Studio",
+                "tag": "Watchface",
+                "description": "小米 Vela 表盘拆解、可视化画布编辑与编译导出",
+                "url": "/main/watchface.html",
+                "code": "/main/watchface.html",
+                "icon": "fa-solid fa-clock"
             }
         ]
     },

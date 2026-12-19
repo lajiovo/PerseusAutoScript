@@ -19,6 +19,8 @@ dshqqbot/
 debug/
 status-plugin-bundle/
 plugin/
+watchface-raw/
+target/
 
 # 2. 忽略特定扩展名的文件
 *.log

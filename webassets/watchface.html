@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>表盘工作室 Watchface Studio - Perseus</title>
+  <link rel="icon" href="/main/favicon2-128.ico" type="image/x-icon">
+  <link rel="stylesheet" href="watchface.css">
+</head>
+<body>
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="icon-btn" href="/main/index.html" title="返回主菜单">🏠</a>
+      <div class="brand">
+        <span class="brand-badge">⌚</span>
+        <div class="brand-text">
+          <div class="brand-title" id="projTitle">Watchface Studio</div>
+          <div class="brand-sub" id="projMeta">未加载工程 · 432×514</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="theme-tabs" id="themeTabs"></div>
+      <button class="btn btn-xs btn-ghost" id="btnAddTheme" onclick="addNewTheme()" title="新增样式或息屏">＋样式</button>
+    </div>
+
+    <div class="topbar-right">
+      <span class="engine-pill" id="engineStatusPill" title="Rust 编译引擎状态">🦀 检查中</span>
+      <button class="btn btn-sm btn-ghost" onclick="openProjectModal()">📂 工程/导入</button>
+      <button class="btn btn-sm btn-primary" id="btnSave" onclick="saveProject(true)">💾 保存</button>
+      <button class="btn btn-sm btn-accent" id="btnExport" onclick="exportProject()">⚡ 导出 BIN</button>
+    </div>
+  </header>
+
+  <!-- 主工作区 -->
+  <main class="workspace">
+    <!-- 左栏：图层 & 素材库（桌面常驻，移动端由底部Tab控制显隐） -->
+    <aside class="panel panel-left" id="panelLeft" data-mobile-pane="layers">
+      <div class="panel-tabs desktop-only">
+        <button class="ptab active" data-ltab="layers" onclick="switchLeftTab('layers')">📑 图层</button>
+        <button class="ptab" data-ltab="assets" onclick="switchLeftTab('assets')">🖼️ 素材库</button>
+      </div>
+
+      <!-- 图层列表 -->
+      <div class="pane-body" id="leftTabLayers">
+        <div class="pane-toolbar">
+          <span class="pane-count" id="layerCountLabel">0 个图层</span>
+          <div class="add-layer-wrap">
+            <select id="addLayerKind" class="select-sm">
+              <option value="Image">静态图片</option>
+              <option value="ImageNumber">动态数字</option>
+              <option value="ImageValues">状态图组</option>
+              <option value="Sprite">序列帧动画</option>
+              <option value="Pointer">旋转指针</option>
+              <option value="ArcProgressBar">圆弧进度条</option>
+              <option value="Widget">点击跳转容器</option>
+            </select>
+            <button class="btn btn-xs btn-primary" onclick="addLayerFromToolbar()">＋添加</button>
+          </div>
+        </div>
+        <div class="layer-list" id="layerList"></div>
+      </div>
+
+      <!-- 素材库 -->
+      <div class="pane-body hidden" id="leftTabAssets">
+        <div class="pane-toolbar">
+          <input type="text" id="assetSearch" class="input-sm" placeholder="搜索素材..." oninput="renderAssets()">
+          <label class="btn btn-xs btn-primary upload-btn">
+            ⬆️ 上传
+            <input type="file" id="assetUploadInput" accept="image/png,image/jpeg,image/webp" multiple hidden onchange="uploadAssets(this.files)">
+          </label>
+        </div>
+        <div class="asset-filter-row" id="assetFilterRow">
+          <button class="chip active" data-cat="all" onclick="setAssetFilter('all')">全部</button>
+          <button class="chip" data-cat="image" onclick="setAssetFilter('image')">单图</button>
+          <button class="chip" data-cat="array" onclick="setAssetFilter('array')">图组</button>
+          <button class="chip" data-cat="upload" onclick="setAssetFilter('upload')">上传</button>
+          <button class="chip" data-cat="raw" onclick="setAssetFilter('raw')">原始</button>
+        </div>
+        <div class="asset-grid" id="assetGrid"></div>
+      </div>
+    </aside>
+
+    <!-- 中栏：画布舞台 -->
+    <section class="stage-area" id="stageArea">
+      <div class="stage-controls">
+        <div class="ctrl-group">
+          <button class="btn btn-xs btn-ghost" onclick="adjustZoom(-0.15)" title="缩小">－</button>
+          <span class="zoom-label" id="zoomLabel">100%</span>
+          <button class="btn btn-xs btn-ghost" onclick="adjustZoom(0.15)" title="放大">＋</button>
+          <button class="btn btn-xs btn-ghost" onclick="fitCanvas()" title="适应屏幕">适应</button>
+        </div>
+        <div class="ctrl-group">
+          <button class="btn btn-xs btn-ghost active" id="btnToggleBoxes" onclick="toggleBoxes()" title="显示选中框">框线</button>
+          <button class="btn btn-xs btn-ghost" id="btnToggleGrid" onclick="toggleGrid()" title="辅助网格">网格</button>
+          <button class="btn btn-xs btn-ghost active" id="btnToggleAnim" onclick="toggleAnim()" title="序列帧播放/暂停">▶ 动画</button>
+        </div>
+      </div>
+
+      <div class="canvas-viewport" id="canvasViewport">
+        <div class="watch-bezel" id="watchBezel">
+          <canvas id="wfCanvas" width="432" height="514"></canvas>
+          <div class="empty-stage-hint" id="emptyStageHint">
+            <div class="hint-icon">⌚</div>
+            <div class="hint-title">开始制作或拆解表盘</div>
+            <div class="hint-desc">支持一键导入 watchface-raw 表盘，或上传 .bin / .zip 表盘包</div>
+            <button class="btn btn-primary" onclick="openProjectModal()">📂 打开工程 / 导入表盘</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 桌面端底部模拟数据条 -->
+      <div class="sim-bar desktop-only" id="simBarDesktop">
+        <div class="sim-item"><label>时</label><input type="range" min="0" max="23" id="simHour" oninput="updateSim('hour', this.value)"><span id="simHourVal">10</span></div>
+        <div class="sim-item"><label>分</label><input type="range" min="0" max="59" id="simMin" oninput="updateSim('min', this.value)"><span id="simMinVal">09</span></div>
+        <div class="sim-item"><label>秒</label><input type="range" min="0" max="59" id="simSec" oninput="updateSim('sec', this.value)"><span id="simSecVal">30</span></div>
+        <div class="sim-item"><label>电量</label><input type="range" min="0" max="100" id="simBat" oninput="updateSim('battery', this.value)"><span id="simBatVal">85</span></div>
+        <div class="sim-item"><label>心率</label><input type="range" min="45" max="180" id="simHr" oninput="updateSim('heartRate', this.value)"><span id="simHrVal">76</span></div>
+        <div class="sim-item"><label>步数</label><input type="range" min="0" max="20000" step="100" id="simStep" oninput="updateSim('steps', this.value)"><span id="simStepVal">6842</span></div>
+        <div class="sim-item"><label>压力</label><input type="range" min="0" max="100" id="simPress" oninput="updateSim('pressure', this.value)"><span id="simPressVal">38</span></div>
+        <button class="btn btn-xs btn-ghost" onclick="syncSimNow()">⏱ 当前时间</button>
+      </div>
+    </section>
+
+    <!-- 右栏：属性检查器 -->
+    <aside class="panel panel-right" id="panelRight" data-mobile-pane="props">
+      <div class="panel-header">
+        <span id="inspectorTitle">⚙️ 属性检查器</span>
+        <button class="btn btn-xs btn-ghost" onclick="selectLayer(null)" title="查看表盘全局信息">全局</button>
+      </div>
+      <div class="pane-body inspector-body" id="inspectorBody"></div>
+    </aside>
+
+    <!-- 移动端专用模拟面板 -->
+    <aside class="panel panel-sim-mobile" id="panelSimMobile" data-mobile-pane="sim">
+      <div class="panel-header">
+        <span>🎛️ 实时数据模拟</span>
+        <button class="btn btn-xs btn-primary" onclick="syncSimNow()">⏱ 同步当前时间</button>
+      </div>
+      <div class="pane-body mobile-sim-grid" id="mobileSimGrid"></div>
+    </aside>
+  </main>
+
+  <!-- 移动端底部 Tab 栏 -->
+  <nav class="mobile-nav" id="mobileNav">
+    <button class="mnav-btn active" data-mpane="canvas" onclick="switchMobilePane('canvas')">⌚<span>画布</span></button>
+    <button class="mnav-btn" data-mpane="layers" onclick="switchMobilePane('layers')">📑<span>图层</span></button>
+    <button class="mnav-btn" data-mpane="props" onclick="switchMobilePane('props')">⚙️<span>属性</span></button>
+    <button class="mnav-btn" data-mpane="assets" onclick="switchMobilePane('assets')">🖼️<span>素材</span></button>
+    <button class="mnav-btn" data-mpane="sim" onclick="switchMobilePane('sim')">🎛️<span>模拟</span></button>
+  </nav>
+
+  <!-- 工程管理 & 导入弹窗 -->
+  <div class="modal-backdrop hidden" id="projectModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>📂 表盘工程与资源导入</h3>
+        <button class="icon-btn" onclick="closeModal('projectModal')">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button class="mtab active" data-ptab="raw" onclick="switchProjTab('raw')">📦 导入本地表盘 (watchface-raw)</button>
+        <button class="mtab" data-ptab="projects" onclick="switchProjTab('projects')">🗂️ 我的工程</button>
+        <button class="mtab" data-ptab="upload" onclick="switchProjTab('upload')">⬆️ 上传 .bin / .zip</button>
+        <button class="mtab" data-ptab="create" onclick="switchProjTab('create')">✨ 新建空白表盘</button>
+      </div>
+      <div class="modal-body">
+        <div id="projTabRaw" class="proj-tab-pane">
+          <div class="raw-grid" id="rawWatchfaceGrid">加载中...</div>
+        </div>
+        <div id="projTabProjects" class="proj-tab-pane hidden">
+          <div class="raw-grid" id="existingProjectGrid">加载中...</div>
+        </div>
+        <div id="projTabUpload" class="proj-tab-pane hidden">
+          <div class="drop-zone" id="binDropZone">
+            <div class="drop-icon">📦</div>
+            <div class="drop-title">拖放或选择 resource.bin / 表盘 .zip 压缩包</div>
+            <div class="drop-sub">Rust 引擎将自动拆解出所有图层配置与 PNG 素材</div>
+            <label class="btn btn-primary" style="margin-top:12px;">
+              选择文件导入
+              <input type="file" accept=".bin,.zip" hidden onchange="importUploadedBin(this.files[0])">
+            </label>
+          </div>
+        </div>
+        <div id="projTabCreate" class="proj-tab-pane hidden">
+          <div class="form-grid">
+            <label>表盘名称<input type="text" id="newProjName" value="我的自定义表盘"></label>
+            <label>包名 (pkgName)<input type="text" id="newProjPkg" value="120917990001"></label>
+            <label>作者<input type="text" id="newProjAuthor" value="Perseus"></label>
+            <label>画布宽度<input type="number" id="newProjW" value="432"></label>
+            <label>画布高度<input type="number" id="newProjH" value="514"></label>
+          </div>
+          <div style="margin-top:16px;text-align:right;">
+            <button class="btn btn-primary" onclick="createBlankProject()">✨ 创建并打开</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 素材选择器弹窗（支持单选图片或图组多选） -->
+  <div class="modal-backdrop hidden" id="pickerModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="pickerTitle">选择素材</h3>
+        <button class="icon-btn" onclick="closeModal('pickerModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="picker-bar">
+          <input type="text" id="pickerSearch" class="input-sm" placeholder="筛选素材文件名..." oninput="renderPickerGrid()">
+          <span id="pickerSelectedInfo" class="muted"></span>
+          <button class="btn btn-sm btn-ghost hidden" id="btnPickerClear" onclick="clearPickerSelection()">清空已选</button>
+          <button class="btn btn-sm btn-primary hidden" id="btnPickerConfirm" onclick="confirmPickerSelection()">确认应用</button>
+        </div>
+        <div class="picker-selected-strip hidden" id="pickerSelectedStrip"></div>
+        <div class="asset-grid picker-grid" id="pickerGrid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出结果弹窗 -->
+  <div class="modal-backdrop hidden" id="exportModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>⚡ 表盘编译完成</h3>
+        <button class="icon-btn" onclick="closeModal('exportModal')">✕</button>
+      </div>
+      <div class="modal-body" id="exportModalBody"></div>
+    </div>
+  </div>
+
+  <script src="watchface.js"></script>
+</body>
+</html>
