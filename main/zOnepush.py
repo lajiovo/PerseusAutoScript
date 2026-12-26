@@ -1,7 +1,15 @@
-import zPerseusLogger
-from zPerseusLogger import logger
 import os
 import sys
+from pathlib import Path
+
+_MAIN_DIR = Path(__file__).resolve().parent
+_AUTO_AZUR_DIR = _MAIN_DIR / "auto-azur"
+for _p in (str(_AUTO_AZUR_DIR), str(_MAIN_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import core.xPerseusLogger as zPerseusLogger
+from core.xPerseusLogger import logger
 import datetime
 import re
 import json
@@ -12,16 +20,15 @@ import threading
 import multiprocessing
 from flask import Flask, request, send_from_directory,abort,Response
 import requests
-from pathlib import Path
 import urllib.request
 import asyncio
-from zBPLoader import is_bp_enabled
-from zBarkCustom import PerseusNotifyMsg, PerseusErrorMsg,PerseusWarningMsg
-from zLK import crawl_lightnovel_to_epub
-from zConfig import get_config
-import zPlaywrightNew
-from zPath import PROJECT_ROOT
-from zPluginLoader import load_plugins, find_plugin_asset
+from core.xBPLoader import is_bp_enabled
+from notify.xBarkCustom import PerseusNotifyMsg, PerseusErrorMsg,PerseusWarningMsg
+from novels.xLK import crawl_lightnovel_to_epub
+from core.xConfig import get_config
+import xPlaywrightNew as zPlaywrightNew
+from core.xPath import PROJECT_ROOT
+from core.xPluginLoader import load_plugins, find_plugin_asset
 
 # 根据配置文件中的开关条件性导入并注册 Blueprint，失败时报错并跳过
 app = Flask(__name__)
@@ -31,17 +38,9 @@ app.config['MAX_CONTENT_LENGTH'] = int(get_config("pushserver.max_content_length
 # 统一加载和注册 plugin 目录下的插件路由
 load_plugins(app)
 
-if is_bp_enabled("lk_bp"):
-    try:
-        from zLKserver import lk_bp
-        app.register_blueprint(lk_bp)
-        logger.success("成功加载并注册 Blueprint: lk_bp")
-    except Exception as e:
-        logger.error("加载 Blueprint [lk_bp] 失败: {}", e)
-
 if is_bp_enabled("inovel_bp"):
     try:
-        from zInovelServer import inovel_bp
+        from novels.zInovelServer import inovel_bp
         app.register_blueprint(inovel_bp)
         logger.success("成功加载并注册 Blueprint: inovel_bp")
     except Exception as e:
@@ -49,7 +48,7 @@ if is_bp_enabled("inovel_bp"):
 
 if is_bp_enabled("lk_cache_viewer_bp"):
     try:
-        from zLKCacheViewerServer import lk_cache_viewer_bp
+        from novels.zLKCacheViewerServer import lk_cache_viewer_bp
         app.register_blueprint(lk_cache_viewer_bp)
         logger.success("成功加载并注册 Blueprint: lk_cache_viewer_bp")
     except Exception as e:
@@ -57,7 +56,7 @@ if is_bp_enabled("lk_cache_viewer_bp"):
 
 if is_bp_enabled("log_bp"):
     try:
-        from zLogApi import log_bp
+        from system.zLogApi import log_bp
         app.register_blueprint(log_bp)
         logger.success("成功加载并注册 Blueprint: log_bp")
     except Exception as e:
@@ -73,7 +72,7 @@ if is_bp_enabled("p_ans_bp"):
 
 if is_bp_enabled("bnp_bp"):
     try:
-        from zBNPApi import bnp_bp
+        from novels.zBNPApi import bnp_bp
         app.register_blueprint(bnp_bp)
         logger.success("成功加载并注册 Blueprint: bnp_bp")
     except Exception as e:
@@ -81,7 +80,7 @@ if is_bp_enabled("bnp_bp"):
 
 if is_bp_enabled("codestatus_bp"):
     try:
-        from zCodeStatusApi import codestatus_bp
+        from system.zCodeStatusApi import codestatus_bp
         app.register_blueprint(codestatus_bp)
         logger.success("成功加载并注册 Blueprint: codestatus_bp")
     except Exception as e:
@@ -89,7 +88,7 @@ if is_bp_enabled("codestatus_bp"):
 
 if is_bp_enabled("git_bp"):
     try:
-        from zGitApi import git_bp
+        from system.zGitApi import git_bp
         app.register_blueprint(git_bp)
         logger.success("成功加载并注册 Blueprint: git_bp")
     except Exception as e:
@@ -108,8 +107,8 @@ if is_bp_enabled("main_loop_bp"):
     try:
         import zMainLoopApi
         app.register_blueprint(zMainLoopApi.main_loop_bp)
-        import zAlas
-        import zMumu
+        import xAlas as zAlas
+        import xMumu as zMumu
         logger.success("成功加载并注册 Blueprint: main_loop_bp")
     except Exception as e:
         logger.error("加载 Blueprint [main_loop_bp] 失败: {}", e)
@@ -136,9 +135,9 @@ if is_bp_enabled("sche_bp"):
 
 if is_bp_enabled("qbot_bp"):
     try:
-        import zQbotApi
+        import system.zQbotApi as zQbotApi
         qbot_enableed = True
-        from zQbotApi import qbot_bp, is_bot_online
+        from system.zQbotApi import qbot_bp, is_bot_online
         app.register_blueprint(qbot_bp)
         logger.success("成功加载并注册 Blueprint: qbot_bp")
     except Exception as e:
@@ -149,7 +148,7 @@ else:
 
 if is_bp_enabled("custom_bp"):
     try:
-        from zCustomApi import custom_bp
+        from system.zCustomApi import custom_bp
         app.register_blueprint(custom_bp)
         logger.success("成功加载并注册 Blueprint: custom_bp")
     except Exception as e:
@@ -157,7 +156,7 @@ if is_bp_enabled("custom_bp"):
 
 if is_bp_enabled("clip_bp"):
     try:
-        from zClipApi import clip_bp
+        from system.zClipApi import clip_bp
         app.register_blueprint(clip_bp)
         logger.success("成功加载并注册 Blueprint: clip_bp")
     except Exception as e:
@@ -165,7 +164,7 @@ if is_bp_enabled("clip_bp"):
 
 if is_bp_enabled("cp_bp"):
     try:
-        from zCpApi import cp_bp
+        from integrations.zCpApi import cp_bp
         app.register_blueprint(cp_bp)
         logger.success("成功加载并注册 Blueprint: cp_bp")
     except Exception as e:
@@ -173,7 +172,7 @@ if is_bp_enabled("cp_bp"):
 
 if is_bp_enabled("pushlog_bp"):
     try:
-        from zPushLogApi import pushlog_bp
+        from notify.zPushLogApi import pushlog_bp
         app.register_blueprint(pushlog_bp)
         logger.success("成功加载并注册 Blueprint: pushlog_bp")
     except Exception as e:
@@ -181,7 +180,7 @@ if is_bp_enabled("pushlog_bp"):
 
 if is_bp_enabled("musicdl_bp"):
     try:
-        from zMusicDLApi import musicdl_bp
+        from media.zMusicDLApi import musicdl_bp
         app.register_blueprint(musicdl_bp)
         logger.success("成功加载并注册 Blueprint: musicdl_bp")
     except Exception as e:
@@ -189,7 +188,7 @@ if is_bp_enabled("musicdl_bp"):
 
 if is_bp_enabled("music_bp"):
     try:
-        from zMusicApi import music_bp
+        from media.zMusicApi import music_bp
         app.register_blueprint(music_bp)
         logger.success("成功加载并注册 Blueprint: music_bp")
     except Exception as e:
@@ -197,7 +196,7 @@ if is_bp_enabled("music_bp"):
 
 if is_bp_enabled("watchface_bp"):
     try:
-        from zWatchfaceApi import watchface_bp
+        from watchface.zWatchfaceApi import watchface_bp
         app.register_blueprint(watchface_bp)
         logger.success("成功加载并注册 Blueprint: watchface_bp")
     except Exception as e:
