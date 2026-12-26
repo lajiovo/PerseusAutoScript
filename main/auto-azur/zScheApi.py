@@ -3,7 +3,7 @@ import json
 import datetime
 import threading
 from flask import Blueprint, request, jsonify
-from core.xPerseusLogger import logger
+from xCommon import logger, debug_log, is_debug_mode, push_markdown_msg
 from core.xPath import PROJECT_ROOT
 
 sche_bp = Blueprint("sche_bp", __name__, url_prefix="/sche")
@@ -277,9 +277,9 @@ def schedule_check(default_ranges=None):
     from random import randint
     from notify.xBarkCustom import PerseusNotifyMsg
 
-    if zMainLoopApi.debugmode:
+    if is_debug_mode():
         debug_id = randint(1, 100)
-        logger.info(f"👇id:{debug_id},sche(zScheApi):{zMainLoopApi.SCHEDULESTOP},push:{zMainLoopApi.HANDLEPUSH}")
+        debug_log(f"👇id:{debug_id}, sche(zScheApi):{zMainLoopApi.SCHEDULESTOP}, push:{zMainLoopApi.HANDLEPUSH}")
 
     now = datetime.datetime.now()
     now_time = now.time()
@@ -380,16 +380,17 @@ def schedule_check(default_ranges=None):
                         zMainLoopApi.start_alas_mumu_check_timer()
                         zMainLoopApi.SCHEDULESTOP = False
                         logger.success("Schedule start success (zScheApi)")
-                        PerseusNotifyMsg("Schedule start success")
+                        PerseusNotifyMsg("Schedule", "Schedule start success")
                     except Exception as e:
-                        logger.error(f"❌Schedule start error: {e}")
+                        logger.exception(f"❌ Schedule start error: {e}")
+                        push_markdown_msg("Schedule Start Error", f"定时调度启动失败: `{e}`", level="error", exc=e)
                 else:
                     try:
                         zMumu.once_hidemumu()
                         zAlas.once_hidealas()
-                        logger.success("Schedule hide success (zScheApi)")
+                        debug_log("Schedule hide success (zScheApi)")
                     except Exception as e:
-                        logger.error(f"❌Schedule hide error: {e}")
+                        logger.error(f"❌ Schedule hide error: {e}")
             else:
                 zMainLoopApi.SCHEDULESTOP = False
                 logger.info("Release schedulestop")
@@ -402,13 +403,13 @@ def schedule_check(default_ranges=None):
                 if not time_matched:
                     try:
                         zMainLoopApi.enter_standby()
-                        zMainLoopApi.stop_timer()
                         zMainLoopApi.SCHEDULESTOP = True
                         logger.success("Schedule stop success (zScheApi)")
-                        PerseusNotifyMsg("Schedule stop success")
+                        PerseusNotifyMsg("Schedule", "Schedule stop success")
                     except Exception as e:
-                        logger.error(f"❌Schedule stop error: {e}")
+                        logger.exception(f"❌ Schedule stop error: {e}")
+                        push_markdown_msg("Schedule Stop Error", f"定时调度停止失败: `{e}`", level="error", exc=e)
 
-    if zMainLoopApi.debugmode:
-        logger.info(f"👆id:{debug_id if 'debug_id' in locals() else 0},sche(zScheApi):{zMainLoopApi.SCHEDULESTOP},time:{time_matched},push:{zMainLoopApi.HANDLEPUSH}")
+    if is_debug_mode():
+        debug_log(f"👆id:{debug_id if 'debug_id' in locals() else 0}, sche(zScheApi):{zMainLoopApi.SCHEDULESTOP}, time:{time_matched}, push:{zMainLoopApi.HANDLEPUSH}")
     return time_matched

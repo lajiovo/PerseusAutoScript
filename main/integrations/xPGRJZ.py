@@ -2,8 +2,17 @@ import datetime
 import json
 import os
 import re
+import sys
+from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+_MAIN_DIR = Path(__file__).resolve().parent.parent
+for _p in (str(_MAIN_DIR / "auto-azur"), str(_MAIN_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from core.xPath import PROJECT_ROOT
+from xCommon import logger, debug_log, push_markdown_msg
 
 def run(headless: bool = True) -> bool:
     """
@@ -28,7 +37,7 @@ def run(headless: bool = True) -> bool:
 
         # 如果记录的时间是今天，直接跳过任务并返回 True
         if last_date == today_str:
-            print("今日已完成签到，跳过任务。")
+            debug_log("今日已完成签到，跳过任务。")
             return True
 
         """
@@ -66,7 +75,13 @@ def run(headless: bool = True) -> bool:
 
             has_auth = os.path.exists(auth_file)
             if not has_auth:
-                print("未检测到历史凭证！")
+                logger.warning("未检测到 PGRJZ 历史凭证 pgrjzauth.json！")
+                push_markdown_msg(
+                    "PGRJZ 签到失败",
+                    "未检测到登录凭证文件 `pgrjzauth.json`，请重新登录。",
+                    level="warning",
+                    details={"凭证路径": auth_file},
+                )
                 browser.close()
                 return False
 
@@ -84,59 +99,54 @@ def run(headless: bool = True) -> bool:
             page = context.new_page()
 
             def navigate_to_points():
-                print("正在打开主页 https://www.iios.fun/ ...")
+                debug_log("正在打开主页 https://www.iios.fun/ ...")
                 page.goto('https://www.iios.fun/', wait_until='domcontentloaded')
                 page.wait_for_timeout(1000)
-                
-                print("正在跳转至签到页面 https://www.iios.fun/#/points ...")
+
+                debug_log("正在跳转至签到页面 https://www.iios.fun/#/points ...")
                 page.goto("https://www.iios.fun/#/points", wait_until='domcontentloaded')
 
             try:
-                # 打开主页与积分页
                 navigate_to_points()
-
-                # 等待签到页面关键元素加载完成
                 page.wait_for_selector("text=每日签到", timeout=10000)
 
-                # 精确定位“立即签到”这个独立的 DOM 按钮
                 btn_sign_in = page.locator(".fPDpFDzb", has_text="立即签到")
                 text_completed = page.get_by_text("已完成")
 
-                # 判断页面上的签到状态
                 if not btn_sign_in.is_visible() or text_completed.is_visible():
-                    print("【结果】检测到网页当前已显示『已完成/已签到』，无需重复签到！")
+                    logger.info("【PGRJZ】检测到网页当前已显示『已完成/已签到』，无需重复签到。")
                 else:
-                    print("检测到未签到，正在精准触发点击【立即签到】...")
+                    logger.info("【PGRJZ】检测到未签到，正在触发点击【立即签到】...")
 
-                    # 确保元素可见并滚动到视角
                     btn_sign_in.scroll_into_view_if_needed()
                     page.wait_for_timeout(500)
 
-                    # 优先尝试 tap，失败则尝试 JS 原生 click
                     try:
                         btn_sign_in.tap(force=True, timeout=2000)
                     except Exception:
                         pass
 
-                    # JS 触发 Vue 绑定的原生 click 事件
                     btn_sign_in.evaluate("el => el.click()")
 
-                    print("已触发点击，停顿 3 秒供观察页面响应...")
+                    debug_log("已触发点击，停顿 3 秒供页面响应...")
                     page.wait_for_timeout(3000)
 
-                    # 二次验证：重新按标准流程重新载入页面校验
-                    print("重新按照标准流程重新载入页面，确认真实后台签到数据...")
+                    debug_log("重新载入页面确认后台签到状态...")
                     navigate_to_points()
                     page.wait_for_selector("text=每日签到", timeout=10000)
 
-                    # 重新校验“立即签到”按钮是否存在/是否变为“已完成”
                     btn_sign_in_re = page.locator(".fPDpFDzb", has_text="立即签到")
                     if not btn_sign_in_re.is_visible() or page.get_by_text("已完成").is_visible():
-                        print("【结果】签到成功！界面已更新为『已完成』状态。")
+                        logger.success("【PGRJZ】签到成功！界面已更新为『已完成』状态。")
                     else:
-                        print("【警告】未检测到状态更新。请检查登录 Cookie 是否有效或是否有弹窗拦截。")
+                        logger.warning("【PGRJZ】未检测到状态更新，请检查登录 Cookie 是否有效或是否有弹窗拦截。")
+                        push_markdown_msg(
+                            "PGRJZ 签到状态未更新",
+                            "点击签到后未检测到『已完成』状态，请检查 Cookie 是否过期。",
+                            level="warning",
+                        )
 
-                print("处理完成，保持界面 5 秒后自动退出...")
+                debug_log("处理完成，保持界面 5 秒后自动退出...")
                 page.wait_for_timeout(5000)
 
             finally:
@@ -145,8 +155,13 @@ def run(headless: bool = True) -> bool:
         return True
 
     except Exception as e:
-        # 捕获整个函数内的任意异常，确保主干程序不被崩溃打断
-        print(f"【错误】签到任务执行过程中发生异常: {e}")
+        logger.exception(f"【错误】PGRJZ 签到任务执行异常: {e}")
+        push_markdown_msg(
+            "PGRJZ 签到异常",
+            f"执行自动签到任务时发生异常: `{e}`",
+            level="error",
+            exc=e,
+        )
         return False
 
 

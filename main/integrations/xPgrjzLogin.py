@@ -1,9 +1,19 @@
 import json
 import os
+import sys
+from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+_MAIN_DIR = Path(__file__).resolve().parent.parent
+for _p in (str(_MAIN_DIR / "auto-azur"), str(_MAIN_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from core.xPath import PROJECT_ROOT
+from xCommon import logger
+
 def run():
-    auth_file = 'pgrjzauth.json'
+    auth_file = os.path.join(PROJECT_ROOT, 'pgrjzauth.json')
 
     # 定义 iPhone 15 的原始逻辑分辨率
     IPHONE_WIDTH = 430
@@ -39,9 +49,9 @@ def run():
         storage_state_arg = auth_file if has_auth else None
         
         if has_auth:
-            print(f"检测到已有凭证，正在从 '{auth_file}' 自动加载登录状态...")
+            logger.info(f"检测到已有凭证，正在从 '{auth_file}' 自动加载登录状态...")
         else:
-            print("未检测到历史凭证，本次运行后将在退出时自动保存登录状态。")
+            logger.info("未检测到历史凭证，本次运行后将在退出时自动保存登录状态。")
 
         context = browser.new_context(
             **iphone_15_config,
@@ -75,31 +85,26 @@ def run():
         })
 
         try:
-            print("正在打开 https://iios.fun ...")
+            logger.info("正在打开 https://iios.fun ...")
             page.goto('https://iios.fun')
 
-            print("\n==================================================")
-            print(f"已应用 800px 窗口高度 + {int(SCALE*100)}% 等比缩放模式。")
-            print("页面与底部按钮现已完全缩放并展示在窗口内。")
-            print("关闭窗口或按 Ctrl+C 将自动保存/更新凭证。")
-            print("==================================================\n")
+            logger.info(f"已应用 800px 窗口高度 + {int(SCALE*100)}% 等比缩放模式，关闭窗口或 Ctrl+C 将自动保存凭证。")
 
             # 等待窗口关闭
             page.wait_for_event('close', timeout=0)
 
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"登录窗口等待中断: {e}")
 
         finally:
-            # 5. 退出时提取并保存 Cookie / LocalStorage
-            print(f"\n正在保存登录凭证至 '{auth_file}' ...")
+            logger.info(f"正在保存登录凭证至 '{auth_file}' ...")
             try:
                 state = context.storage_state()
                 with open(auth_file, 'w', encoding='utf-8') as f:
                     json.dump(state, f, ensure_ascii=False, indent=2)
-                print("凭证已成功保存。")
+                logger.success("凭证已成功保存。")
             except Exception as e:
-                print(f"保存凭证失败: {e}")
+                logger.error(f"保存凭证失败: {e}")
 
             browser.close()
 

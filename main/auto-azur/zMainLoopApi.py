@@ -3,11 +3,18 @@ import datetime
 import threading
 import json
 from flask import Blueprint, request
-from core.xPerseusLogger import logger
-from xMainHandler import run_alas_mumu_check, handlerun, Handlepush
+from xCommon import (
+    logger,
+    debug_log,
+    is_debug_mode,
+    set_debug_mode,
+    push_markdown_msg,
+    collect_flask_request_dict,
+)
+from xMainHandler import run_alas_mumu_check, handlerun, Handlepush, get_last_check_analysis
 import xAlas as zAlas
 import xMumu as zMumu
-import xPGRJZ as zPGRJZ
+import integrations.xPGRJZ as zPGRJZ
 from notify.xBarkCustom import PerseusErrorMsg, PerseusNotifyMsg
 import system.zQbotApi as zQbotApi
 from core.xPath import PROJECT_ROOT
@@ -20,9 +27,7 @@ except ImportError:
     except ImportError:
         scheapi = None
 
-debugmode = False
-if debugmode :
-    from random import randint
+debugmode = is_debug_mode()
 
 main_loop_bp = Blueprint("main_loop_bp", __name__)
 
@@ -67,7 +72,7 @@ def save_schedule_status(status):
 
 # 关于计划任务
 SCHEDULESTOP = False
-SCHEDULEON = False
+SCHEDULEON = load_schedule_status()
 MYSCHEDULE = ["09:00-12:00", "16:00-18:30"]
 
 def load_stats():
@@ -166,14 +171,14 @@ def start_alas_mumu_check_timer():
                     logger.warning("HANDLEPUSH已关闭但仍在执行循环")
                     continue
                 try:
-                    logger.info(f"⏰ 触发定时任务: {timer_counter},handp{HANDLEPUSH},fstop{FORCESTOP}")
+                    debug_log(f"⏰ 触发定时任务: counter={timer_counter}, HANDLEPUSH={HANDLEPUSH}, FORCESTOP={FORCESTOP}")
                     if timer_counter < 0:
                         timer_counter = 0
                     elif timer_counter < 15:
                         zMumu.once_hidemumu()
                         zAlas.once_hidealas()
                         timer_counter += 1
-                        logger.success("已完成常规隐藏任务 {}", timer_counter)
+                        debug_log(f"已完成常规隐藏任务 ({timer_counter}/15)")
                     else:
                         response = run_alas_mumu_check(stop_event=stop_event)
                         if response:
@@ -184,15 +189,7 @@ def start_alas_mumu_check_timer():
                         timer_counter = 0
                         logger.success("已完成完整检查任务")
 
-                        # 尝试调用 zOnepush 中的 _load_stats/_save_stats
-                        try:
-                            import zOnepush
-                            if hasattr(zOnepush, "_load_stats") and hasattr(zOnepush, "_save_stats"):
-                                stats = zOnepush._load_stats()
-                                stats["auto_check_count"] += 1
-                                zOnepush._save_stats(stats)
-                        except Exception as ex:
-                            logger.warning("更新统计数据异常: {}", ex)
+                        increment_stat("auto_check_count")
 
                         current_dir = PROJECT_ROOT
                         log_path = str(os.path.join(current_dir, 'last_checkin.txt'))
@@ -211,15 +208,21 @@ def start_alas_mumu_check_timer():
                                 if not zQbotApi.QBOTSTOP:
                                     logger.info("执行Qbot重启")
                                     zQbotApi.start_qbot_process()
-                                    logger.info("正在处理自动化签到")
+                                logger.info("正在处理自动化签到")
                                 zPGRJZ.run(headless=True)
                             except Exception as e:
                                 logger.warning("自动签到异常: {}", e)
                             with open(log_path, 'w', encoding='utf-8') as f:
                                 f.write(today_str)
                 except Exception as e:
-                    logger.error("⚠️ 定时运行 alas_mumu_check 出现异常: {}", e)
-                    PerseusErrorMsg("定时运行 alas_mumu_check 出现异常", str(e))
+                    logger.exception("⚠️ 定时运行 alas_mumu_check 出现异常: {}", e)
+                    push_markdown_msg(
+                        "定时运行 alas_mumu_check 出现异常",
+                        f"后台定时检查线程捕获异常: `{e}`",
+                        level="error",
+                        details={"timer_counter": timer_counter, "HANDLEPUSH": HANDLEPUSH},
+                        exc=e,
+                    )
                     
         timer_thread = threading.Thread(
             target=timer_loop,
@@ -238,12 +241,6 @@ def enter_standby():
     global HANDLEPUSH
     HANDLEPUSH = False
     stop_timer()
-    try:
-        import zOnepush
-        if hasattr(zOnepush, "enter_standby"):
-            pass
-    except Exception:
-        pass
 
     try:
         zAlas.cleanup()
@@ -262,91 +259,8 @@ def enter_standby():
 def schedule_check(time_ranges=MYSCHEDULE):
     if scheapi and hasattr(scheapi, "schedule_check"):
         return scheapi.schedule_check(time_ranges)
-    """
-    时间调度判定
-
-    time_ranges 示例：
-    ["09:00-12:00", "16:00-18:30"]
-
-    根据 SCHEDULESTOP 和 HANDLEPUSH 状态分支。
-    """
-    global SCHEDULESTOP , SCHEDULEON , HANDLEPUSH
-
-    if debugmode:
-        debug_id  = randint(1,100)
-        logger.info(f"👇id:{debug_id},sche:{SCHEDULESTOP},push:{HANDLEPUSH}")
-
-    now = datetime.datetime.now().time()
-    current_minutes = now.hour * 60 + now.minute
-
-    # 判断当前时间是否命中任意时间段
-    time_matched = False
-
-    for time_range in time_ranges:
-        try:
-            start_str, end_str = time_range.split("-")
-
-            start_hour, start_minute = map(int, start_str.split(":"))
-            end_hour, end_minute = map(int, end_str.split(":"))
-
-            start = start_hour * 60 + start_minute
-            end = end_hour * 60 + end_minute
-
-            if start <= end:
-                matched = start <= current_minutes <= end
-            else:
-                # 支持跨午夜，例如 23:00-02:00
-                matched = current_minutes >= start or current_minutes <= end
-
-            if matched:
-                time_matched = True
-                break
-
-        except (ValueError, AttributeError):
-            continue
-
-    # 状态判定
-    if SCHEDULESTOP is True:
-        if HANDLEPUSH is False:
-            if SCHEDULEON:
-                if time_matched:
-                    try:
-                        HANDLEPUSH=True
-                        start_alas_mumu_check_timer()
-                        SCHEDULESTOP = False
-                        logger.success("Schedule start success")
-                        PerseusNotifyMsg("","Schedule start success")
-                    except Exception as e:
-                        logger.error(f"❌Schedule start error: {e}")
-                else:
-                    try:
-                        zMumu.once_hidemumu()
-                        zAlas.once_hidealas()
-                        logger.success("Schedule hide success")
-                    except Exception as e:
-                        logger.error(f"❌Schedule hide error: {e}")
-            else:
-                SCHEDULESTOP = False
-                logger.info("Release schedulestop")
-        else:
-            SCHEDULESTOP = False
-            logger.info("schedule recovered.")
-    else:
-        if HANDLEPUSH is True:
-            if SCHEDULEON :
-                if not time_matched:
-                    try:
-                        enter_standby()
-                        stop_timer()
-                        SCHEDULESTOP = True
-                        logger.success("Schedule stop success")
-                        PerseusNotifyMsg("","Schedule stop success")
-                    except Exception as e:
-                        logger.error(f"❌Schedule stop error: {e}")
-            
-    if debugmode:
-        logger.info(f"👆id:{debug_id},sche:{SCHEDULESTOP},time:{time_matched},push:{HANDLEPUSH}")
-    return time_matched
+    logger.warning("zScheApi 未加载，跳过 schedule_check")
+    return False
 
 def format_response(data, status_code=200):
     return data, status_code
@@ -354,37 +268,67 @@ def format_response(data, status_code=200):
 @main_loop_bp.route("/stop", methods=["GET", "POST"])
 @main_loop_bp.route("/main/stop", methods=["GET", "POST"])
 def handle_stop():
-    global HANDLEPUSH
-    HANDLEPUSH = False
     enter_standby()
-    stop_timer()
     return format_response({"status": "ok", "message": "服务已进入待机状态"}, 200)
 
 @main_loop_bp.route("/forcestop", methods=["GET", "POST"])
 @main_loop_bp.route("/main/forcestop", methods=["GET", "POST"])
 def force_stop():
-    global FORCESTOP,HANDLEPUSH
+    global FORCESTOP
     enter_standby()
-    stop_timer()
     FORCESTOP = True
-    HANDLEPUSH = False
     return format_response({"status": "ok", "message": "服务已进入待机状态"}, 200)
+
+@main_loop_bp.route("/debug", methods=["GET", "POST"])
+@main_loop_bp.route("/main/debug", methods=["GET", "POST"])
+def handle_debug_toggle():
+    """查询或切换 auto-azur debug 模式"""
+    global debugmode
+    req_data = collect_flask_request_dict(request)
+    if "enable" in req_data or "debug" in req_data:
+        raw_val = req_data.get("enable", req_data.get("debug"))
+        if isinstance(raw_val, bool):
+            target = raw_val
+        else:
+            target = str(raw_val).strip().lower() in ("1", "true", "yes", "on")
+    elif request.method == "POST":
+        target = not is_debug_mode()
+    else:
+        return format_response({"status": "ok", "debug": is_debug_mode()}, 200)
+
+    debugmode = set_debug_mode(target)
+    return format_response({"status": "ok", "debug": debugmode}, 200)
+
+def _async_start_flow(action_name: str):
+    """在后台线程中异步执行启动检查，避免阻塞 HTTP 请求，并支持 stop_event 中止。"""
+    start_alas_mumu_check_timer()
+    stop_event = timer_event
+
+    def _worker():
+        global HANDLEPUSH
+        try:
+            logger.info(f"🚀 [{action_name}] 后台异步启动检查开始...")
+            ok = run_alas_mumu_check(stop_event=stop_event)
+            if not ok and not (stop_event and stop_event.is_set()):
+                HANDLEPUSH = False
+                analysis = get_last_check_analysis()
+                logger.error(f"❌ [{action_name}] 后台启动检查失败: {analysis.get('summary', '')}")
+        except Exception as e:
+            logger.exception(f"❌ [{action_name}] 后台启动异常: {e}")
+            push_markdown_msg(f"{action_name} 异常", f"后台启动流程发生异常: `{e}`", level="error", exc=e)
+
+    threading.Thread(target=_worker, name=f"AsyncStart-{action_name}", daemon=True).start()
+
 
 @main_loop_bp.route("/forcestart", methods=["GET", "POST"])
 @main_loop_bp.route("/main/forcestart", methods=["GET", "POST"])
 def force_start():
-    global FORCESTOP,HANDLEPUSH
+    global FORCESTOP, HANDLEPUSH
     enter_standby()
     FORCESTOP = False
     HANDLEPUSH = True
-    try:
-        zMumu.hidemumu()
-        zAlas.start()
-        run_alas_mumu_check()
-    except Exception as e:
-        logger.error("force_start 异常: {}", e)
-    start_alas_mumu_check_timer()
-    return format_response({"status": "ok", "message": "服务已恢复"}, 200)
+    _async_start_flow("forcestart")
+    return format_response({"status": "ok", "message": "服务正在后台异步恢复，定时器已启动"}, 200)
 
 @main_loop_bp.route("/start", methods=["GET", "POST"])
 @main_loop_bp.route("/main/start", methods=["GET", "POST"])
@@ -392,59 +336,41 @@ def handle_start():
     global HANDLEPUSH, FORCESTOP
     if FORCESTOP:
         return format_response({"status": "error", "message": "服务已被强制禁用"}, 200)
-    else:
-        HANDLEPUSH = True
-        try:
-            zMumu.hidemumu()
-            zAlas.start()
-            run_alas_mumu_check()
-        except Exception as e:
-            logger.error("handle_start 异常: {}", e)
-        start_alas_mumu_check_timer()
-        return format_response({"status": "ok", "message": "服务已重新启动并恢复处理"}, 200)
+    HANDLEPUSH = True
+    _async_start_flow("start")
+    return format_response({"status": "ok", "message": "服务正在后台异步启动并恢复处理"}, 200)
 
 # 推送接收接口
 @main_loop_bp.route("/push", methods=["GET", "POST"])
 def receive_push():
-    msg_dict = {}
-    msg_dict.update(request.args.to_dict())
-    msg_dict.update(request.form.to_dict())
-    if request.is_json:
-        json_data = request.get_json(silent=True)
-        if json_data:
-            msg_dict.update(json_data)
+    msg_dict = collect_flask_request_dict(request)
 
-    logger.info("\n========================================")
-    logger.info(f"【新OnePush推送】时间：{str(request.args)}")
-    logger.info("消息完整字典：")
-    print(json.dumps(msg_dict, ensure_ascii=False, indent=4))
-    logger.info("========================================\n")
-    with stats_lock:
-        stats = load_stats()
-        stats["push_handle_count"] += 1
-        save_stats(stats)
-    logger.info("⏱️ [统计模块] push处理次数+1")
+    logger.info("【新OnePush推送】标题: {}", msg_dict.get("title", ""))
+    debug_log("推送完整字典:\n{}", json.dumps(msg_dict, ensure_ascii=False, indent=4))
+
+    increment_stat("push_handle_count")
+    debug_log("⏱️ [统计模块] push 处理次数 +1")
 
     if HANDLEPUSH:
         push_res = Handlepush(msg_dict)
         if not push_res:
             logger.error("❌ Handlepush 处理失败，进入待机状态...")
-            if main_enabled:
-                enter_standby()
-            
-            PerseusErrorMsg(
-                "Handlepush 处理失败", 
-                "Push 消息处理异常，服务已自动进入待机状态并清理进程！"
+            enter_standby()
+
+            push_markdown_msg(
+                "Handlepush 处理失败",
+                "Push 消息处理异常，服务已自动进入待机状态并清理进程！",
+                level="error",
+                details={"标题": msg_dict.get("title", ""), "内容": str(msg_dict.get("body", ""))[:200]},
             )
-            
-            fail_resp = push_res if push_res is not None else {
+
+            fail_resp = {
                 "status": "error",
                 "code": 500,
                 "message": "推送处理失败，服务已转入待机状态",
                 "data": msg_dict
             }
             return format_response(fail_resp, 500)
-        # 成功分支，返回标准成功结构，不再返回 push_res（bool）
         ok_resp = {
             "status": "ok",
             "code": 200,
@@ -467,21 +393,13 @@ def receive_push():
 
 @main_loop_bp.route("/run", methods=["GET", "POST"])
 def handle_run():
-    req_data = {}
-    req_data.update(request.args.to_dict())
-    req_data.update(request.form.to_dict())
-    if request.is_json:
-        json_data = request.get_json(silent=True)
-        if json_data:
-            req_data.update(json_data)
+    req_data = collect_flask_request_dict(request)
 
-    print("\n========================================")
-    print("【/run 收到消息】内容：")
-    print(json.dumps(req_data, ensure_ascii=False, indent=4))
-    print("========================================\n")
+    logger.info("【/run 收到消息】task={}", req_data.get("task", ""))
+    debug_log("【/run 完整内容】:\n{}", json.dumps(req_data, ensure_ascii=False, indent=4))
 
     run_result = handlerun(req_data)
-    PerseusNotifyMsg(str(run_result),"")
+    PerseusNotifyMsg(str(run_result), "")
     return format_response(run_result, 200)
 
 @main_loop_bp.route("/sch/start", methods=["GET", "POST"])

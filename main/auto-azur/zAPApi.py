@@ -4,7 +4,7 @@ import re
 import urllib.request
 import datetime
 from flask import Blueprint, request, send_from_directory, abort
-from core.xPerseusLogger import logger
+from xCommon import logger, debug_log, push_markdown_msg, collect_flask_request_dict
 from core.xPath import PROJECT_ROOT
 
 ap_bp = Blueprint("ap_bp", __name__)
@@ -544,42 +544,24 @@ def get_screenshot_path():
 def handle_ap_set3():
     """接收并保存 Base64 截图"""
     try:
-        print("[AP_SET3] 开始处理截图请求")
+        debug_log("[AP_SET3] 开始处理截图请求")
 
-        # ① 获取请求数据
-        req_data = collect_request_dict()
-        print(f"[AP_SET3] 请求数据类型: {type(req_data).__name__}")
-
+        req_data = collect_flask_request_dict(request)
         b64_data = (
             req_data.get("image")
             or req_data.get("base64")
             or req_data.get("data")
         )
-
-        if not b64_data and request.is_json:
-            j = request.get_json(silent=True)
-            if j:
-                b64_data = (
-                    j.get("image")
-                    or j.get("base64")
-                    or j.get("data")
-                )
+        if not b64_data and request.data:
+            b64_data = request.data.decode("utf-8", errors="ignore")
 
         if not b64_data:
-            b64_data = (
-                request.form.get("image")
-                or request.form.get("base64")
-                or request.data.decode("utf-8", errors="ignore")
-            )
-
-        if not b64_data:
-            print("[AP_SET3] 缺少图片数据")
+            logger.warning("[AP_SET3] 缺少图片数据")
             return format_response({
                 "status": "error",
                 "message": "缺少图片数据"
             }, 400)
 
-        # ② 处理 Base64
         import base64
 
         if isinstance(b64_data, bytes):
@@ -588,23 +570,16 @@ def handle_ap_set3():
         if "base64," in b64_data:
             b64_data = b64_data.split("base64,", 1)[1]
 
-        print(f"[AP_SET3] Base64 长度: {len(b64_data)}")
-
+        debug_log(f"[AP_SET3] Base64 长度: {len(b64_data)}")
         img_bytes = base64.b64decode(b64_data.strip(), validate=True)
+        debug_log(f"[AP_SET3] 图片解码成功，大小: {len(img_bytes)} bytes")
 
-        print(f"[AP_SET3] 图片解码成功，大小: {len(img_bytes)} bytes")
-
-        # ③ 保存图片
         save_path = get_screenshot_path()
-        print(f"[AP_SET3] 保存路径: {save_path}")
-
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
-
         with open(save_path, "wb") as f:
             f.write(img_bytes)
 
-        print("[AP_SET3] 截图保存成功")
-
+        logger.success(f"[AP_SET3] 截图保存成功 -> {save_path}")
         return format_response({
             "status": "ok",
             "message": "截图保存成功",
@@ -612,9 +587,13 @@ def handle_ap_set3():
         }, 200)
 
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-
+        logger.exception("[AP_SET3] 保存截图失败")
+        push_markdown_msg(
+            "AP 截图保存失败",
+            f"处理 `/ap/set3` Base64 截图时发生异常: `{e}`",
+            level="error",
+            exc=e,
+        )
         return format_response({
             "status": "error",
             "message": str(e)

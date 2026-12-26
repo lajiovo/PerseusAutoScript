@@ -5,14 +5,10 @@ import time
 import urllib.request
 from playwright.sync_api import expect, sync_playwright
 from core.xPath import PROJECT_ROOT
+from core.xConfig import get_config
+from xCommon import logger, debug_log, push_markdown_msg
 
-try:
-    from notify.xBarkCustom import PerseusErrorMsg, PerseusWarningMsg
-    import core.xPerseusLogger as zPerseusLogger
-except ImportError:
-    # Safe fallback if custom logger modules are not present
-    def PerseusErrorMsg(msg, code=""): print(f"[ERROR] {code} {msg}")
-    def PerseusWarningMsg(msg, code=""): print(f"[WARN] {code} {msg}")
+_PUSHSERVER_PORT = int(get_config("pushserver.listen_port", default=25566) or 25566)
 
 
 def is_site_accessible(url="http://127.0.0.1:22267/"):
@@ -31,23 +27,23 @@ def wait_for_site_ready(url="http://127.0.0.1:22267/", max_wait_sec=180):
     循环检查网页状态，在最长指定时间内等待网页在线。
     """
     if is_site_accessible(url):
-        print(f"🌐 检测到 {url} 已在线。")
+        logger.info(f"🌐 检测到 {url} 已在线。")
         return True
 
-    print(f"⌛ 未检测到网页服务 ({url}) 在线，等待恢复中...")
+    logger.info(f"⌛ 未检测到网页服务 ({url}) 在线，等待恢复中...")
 
     start_time = time.time()
     while time.time() - start_time < max_wait_sec:
         elapsed = int(time.time() - start_time)
-        print(f"⏳ 正在等待网页响应...（已等待 {elapsed} 秒 / 最多 {max_wait_sec} 秒）")
+        debug_log(f"⏳ 正在等待网页响应...（已等待 {elapsed}s / 最多 {max_wait_sec}s）")
 
         if is_site_accessible(url):
-            print("🎉 检测到网页已恢复在线状态！")
+            logger.success("🎉 检测到网页已恢复在线状态！")
             return True
 
         time.sleep(3)
 
-    print("🚨 错误：超时网页无响应，任务终止。")
+    logger.error(f"🚨 错误：等待 {url} 超时（>{max_wait_sec}s），网页无响应，任务终止。")
     return False
 
 
@@ -73,7 +69,7 @@ def fix_and_load_storage(json_path):
 
         return data
     except Exception as e:
-        print(f"解析 auth.json 失败: {e}")
+        logger.warning(f"解析 auth.json 失败: {e}")
         return None
 
 
@@ -90,10 +86,10 @@ def post_data_to_endpoint(url: str, payload_dict: dict) -> bool:
             method="POST"
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
-            print(f"✅ 数据成功提交至 {url}，响应状态码: {resp.status}")
+            debug_log(f"✅ 数据成功提交至 {url}，响应状态码: {resp.status}")
             return True
     except Exception as e:
-        print(f"⚠️ 提交至 {url} 失败: {e}")
+        logger.warning(f"⚠️ 提交至 {url} 失败: {e}")
         return False
 
 
@@ -110,13 +106,13 @@ def check_is_in_instance(page, need_print: bool = False) -> bool:
         title = title_elem.inner_text().strip()
 
         if need_print:
-            print(f".legacy-topbar-title --> {title}")
+            debug_log(f".legacy-topbar-title --> {title}")
 
         return title.lower() in ("overview", "运行总览")
 
     except Exception as e:
         if need_print:
-            print(f"实例页面检测异常: {e}")
+            debug_log(f"实例页面检测异常: {e}")
         return False
 
 def nav_to_instance(page):
@@ -126,49 +122,45 @@ def nav_to_instance(page):
     简称: instance
     """
     try:
-        print("🖥️ 正在前往实例页...")
+        logger.info("🖥️ 正在前往实例页...")
 
-        # 步骤 1: 定位 alas 实例按钮
         instance_tab = page.locator(
             '.instance-tabs button.instance-tab[aria-label="alas"]'
         ).first
 
         instance_tab.wait_for(state="visible", timeout=5000)
 
-        # 步骤 2: 点击并确认，最多重试 2 次
         for attempt in range(2):
-            print(f"🔄 正在进入实例页（第 {attempt + 1}/2 次）...")
+            debug_log(f"🔄 正在进入实例页（第 {attempt + 1}/2 次）...")
 
             instance_tab.click(force=True)
 
             try:
                 page.wait_for_function(
                     """() => {
-                        const title = document.querySelector(
-                            '.legacy-topbar-title'
-                        );
-                        return title &&
-                               title.textContent.trim().toLowerCase() === 'overview';
+                        const title = document.querySelector('.legacy-topbar-title');
+                        if (!title) return false;
+                        const text = title.textContent.trim().toLowerCase();
+                        return text === 'overview' || text === '运行总览';
                     }""",
                     timeout=3000
                 )
             except Exception:
                 pass
 
-            # 步骤 3: 确认是否进入实例页
-            if check_is_in_instance(page,True):
-                print("✅ 已成功进入实例页")
+            if check_is_in_instance(page, True):
+                logger.success("✅ 已成功进入实例页")
                 return True, "0003", "前往实例页成功"
 
-            print("⚠️ 尚未进入实例页，准备重试...")
+            logger.warning("⚠️ 尚未进入实例页，准备重试...")
 
         msg = "前往实例页失败：连续 2 次点击后仍未检测到 Overview 页面"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0004", msg
 
     except Exception as e:
         msg = f"前往实例页失败: {e}"
-        print(f"⚠️ {msg}")
+        logger.error(f"⚠️ {msg}")
         return False, "0004", msg
 
 
@@ -177,9 +169,9 @@ def ensure_instance_page(page):
     位置检查与自动跳转：核对是否在实例页面，否则先跳转至实例页
     """
     if check_is_in_instance(page):
-        print("📍 当前已在实例页面。")
+        debug_log("📍 当前已在实例页面。")
         return True
-    print("📍 当前不在实例页面，正自动跳转至实例页...")
+    logger.info("📍 当前不在实例页面，正自动跳转至实例页...")
     success, _, _ = nav_to_instance(page)
     return success
 
@@ -191,109 +183,93 @@ def check_updates(page):
     简称: check_update
     """
     try:
-        print("🔍 正在检查更新...")
+        logger.info("🔍 正在检查更新...")
         update_notice = page.locator('a.update-notice[href="#/updater"], a[href="#/updater"]').first
         if update_notice.is_visible():
-            print("📢 检测到新版本更新提示，点击跳转至更新页...")
+            logger.info("📢 检测到新版本更新提示，点击跳转至更新页...")
             update_notice.click(force=True)
             page.wait_for_timeout(1000)
             return True, "0005", "发现新版本并已点击跳转至 Updater 页面"
         else:
-            print("✨ 未检测到新版本更新提示。")
+            debug_log("✨ 未检测到新版本更新提示。")
             return True, "0006", "未发现新版本"
     except Exception as e:
         msg = f"检查更新执行异常: {e}"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0007", msg
 
 
 def get_resource_list(page):
     """
-    ④ 函数获取资源列表：在实例页面，获取
-    <div class="resource-grid resource-fit resource-fit-text resource-dense">
-    的全部内容，并提交至 127.0.0.1:25566/main/ap/set
-
+    ④ 函数获取资源列表
     简称: get_resources
     """
     try:
-        ensure_instance_page(page)
-        print("📦 正在获取资源列表...")
+        if not ensure_instance_page(page):
+            return False, "0010", "无法进入实例页，放弃获取资源列表"
+        logger.info("📦 正在获取资源列表...")
 
-        # 定位资源网格
         resource_grid = page.locator(
             ".resource-grid.resource-fit.resource-fit-text.resource-dense"
         ).first
 
         resource_grid.wait_for(state="visible", timeout=5000)
-
-        # 获取完整 HTML
         resource_html = resource_grid.evaluate("el => el.outerHTML")
+        debug_log(f"资源列表 HTML 长度: {len(resource_html)}")
 
-        # 提交到接口
-        target_url = "http://127.0.0.1:25566/main/ap/set"
+        target_url = f"http://127.0.0.1:{_PUSHSERVER_PORT}/main/ap/set"
 
         if post_data_to_endpoint(target_url, {"html": resource_html}):
-            print("✅ 资源列表获取并提交成功")
+            logger.success("✅ 资源列表获取并提交成功")
             return True, "0008", "获取并提交资源列表成功"
-        else:
-            return False, "0009", "资源列表接口提交失败"
+        return False, "0009", "资源列表接口提交失败"
 
     except Exception as e:
         msg = f"获取资源列表异常: {e}"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0010", msg
 
 
 def get_task_list(page):
     """
-    ⑤函数获取任务列表：在实例页面，获取
-    <div class="rail-task-list"> 的全部 HTML 内容，
-    提交到 127.0.0.1:25566/main/ap/set2
+    ⑤函数获取任务列表
     简称: get_tasks
     """
     try:
-        ensure_instance_page(page)
-        print("📋 正在获取任务列表...")
+        if not ensure_instance_page(page):
+            return False, "0013", "无法进入实例页，放弃获取任务列表"
+        logger.info("📋 正在获取任务列表...")
 
-        # 定位任务列表
         task_list = page.locator(
             'section.rail-schedule[aria-label="任务计划"] .rail-task-list'
         )
 
         task_list.wait_for(state="attached", timeout=5000)
-
-        # 获取元素完整 HTML
         task_html = task_list.evaluate("el => el.outerHTML")
+        debug_log(f"📦 成功获取任务列表 HTML (长度: {len(task_html)})")
 
-        print(f"📦 成功获取任务列表 HTML (长度: {len(task_html)})")
-
-        # 提交到 /main/ap/set2
-        target_url = "http://127.0.0.1:25566/main/ap/set2"
+        target_url = f"http://127.0.0.1:{_PUSHSERVER_PORT}/main/ap/set2"
 
         if post_data_to_endpoint(target_url, {"html": task_html}):
+            logger.success("✅ 任务列表获取并提交成功")
             return True, "0011", "获取并提交任务列表成功"
-        else:
-            return False, "0012", "任务列表接口提交失败"
+        return False, "0012", "任务列表接口提交失败"
 
     except Exception as e:
         msg = f"获取任务列表异常: {e}"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0013", msg
 
 
 def start_scheduler(page):
     """
-    ⑥ 函数启动调度器：
-    - danger：停止运行（已运行）
-    - danger[disabled]：正在处理
-    - primary：启动调度器（未运行）
-
-    正在处理时等待最多 5 秒，消失后重新判断状态。
+    ⑥ 函数启动调度器
     简称: start
     """
     try:
-        ensure_instance_page(page)
-        print("⚡ 正在检查调度器状态...")
+        if not ensure_instance_page(page):
+            return False, "0016", "无法进入实例页，放弃启动调度器"
+        logger.info("⚡ 正在检查调度器状态...")
 
         stop_btn = page.locator(
             'button.scheduler-toggle.danger:not([disabled])'
@@ -307,60 +283,47 @@ def start_scheduler(page):
             'button.scheduler-toggle.primary'
         ).filter(has_text="启动调度器")
 
-        # 检查是否已经运行
         if stop_btn.is_visible():
-            print("▶️ 调度器当前已处于运行状态。")
+            logger.info("▶️ 调度器当前已处于运行状态。")
             return True, "0014", "调度器已在运行状态"
 
-        # 正在处理：等待状态消失，最多 5 秒
         if processing_btn.is_visible():
-            print("⏳ 调度器正在处理，等待状态结束（最多 5 秒）...")
-
+            logger.info("⏳ 调度器正在处理，等待状态结束（最多 5 秒）...")
             try:
                 processing_btn.wait_for(state="hidden", timeout=5000)
             except Exception:
                 msg = "调度器处理状态等待超时（5 秒）"
-                print(f"⚠️ {msg}")
+                logger.warning(f"⚠️ {msg}")
                 return False, "0016", msg
 
-            print("🔄 处理状态已消失，重新检查调度器状态...")
-
-            # 重新检查是否已经运行
+            debug_log("🔄 处理状态已消失，重新检查调度器状态...")
             if stop_btn.is_visible():
-                print("🎉 调度器已进入运行状态！")
+                logger.success("🎉 调度器已进入运行状态！")
                 return True, "0015", "成功启动调度器"
 
-        # 尚未运行：点击启动
         start_btn.wait_for(state="visible", timeout=5000)
-
-        print("🚀 点击【启动调度器】按钮...")
+        logger.info("🚀 点击【启动调度器】按钮...")
         start_btn.click(force=True)
 
-        # 等待运行状态
         stop_btn.wait_for(state="visible", timeout=15000)
-
-        print("🎉 确认调度器已进入【停止运行】状态！")
+        logger.success("🎉 确认调度器已进入【停止运行】状态！")
         return True, "0015", "成功启动调度器"
 
     except Exception as e:
         msg = f"启动调度器失败: {e}"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0016", msg
 
 
 def get_screenshot(page):
     """
-    ⑦函数获取截图：
-    1. 检查 .preview-screen 是否处于等待任务截图状态
-    2. 如果是，点击截图标签触发截图加载
-    3. 等待 .preview-screen img 出现
-    4. 获取 img 的 src Base64
-    5. 提交到 127.0.0.1:25566/main/ap/set3
+    ⑦函数获取截图
     简称: get_screenshot
     """
     try:
-        ensure_instance_page(page)
-        print("📸 正在检查页面截图...")
+        if not ensure_instance_page(page):
+            return False, "0020", "无法进入实例页，放弃获取截图"
+        logger.info("📸 正在检查页面截图...")
 
         screenshot_btn = page.locator(
             'button[role="tab"]'
@@ -372,12 +335,9 @@ def get_screenshot(page):
         preview = page.locator(".preview-screen")
         preview.wait_for(state="attached", timeout=5000)
 
-        # 等待截图图片加载
         screenshot_img = preview.locator("img")
-
         screenshot_img.wait_for(state="attached", timeout=20000)
 
-        # 等待 Base64 数据生成
         page.wait_for_function(
             """() => {
                 const img = document.querySelector('.preview-screen img');
@@ -388,29 +348,24 @@ def get_screenshot(page):
             timeout=20000
         )
 
-        # 获取 Base64
         image_src = screenshot_img.get_attribute("src")
-
         if not image_src or "," not in image_src:
             return False, "0017", "未能获取截图 Base64 数据"
 
         base64_data = image_src.split(",", 1)[1]
+        debug_log(f"🖼️ 成功捕获 Base64 图片数据 (长度: {len(base64_data)})")
 
-        print(
-            f"🖼️ 成功捕获 Base64 图片数据 "
-            f"(长度: {len(base64_data)})，提交至 /main/ap/set3..."
-        )
-
-        target_url = "http://127.0.0.1:25566/main/ap/set3"
+        target_url = f"http://127.0.0.1:{_PUSHSERVER_PORT}/main/ap/set3"
 
         if post_data_to_endpoint(target_url, {"image": base64_data}):
+            logger.success("✅ 截图获取并提交成功")
             return True, "0018", "获取并提交截图成功"
 
         return False, "0019", "截图接口提交失败"
 
     except Exception as e:
         msg = f"获取截图过程出现异常: {e}"
-        print(f"⚠️ {msg}")
+        logger.warning(f"⚠️ {msg}")
         return False, "0020", msg
 
 
@@ -427,80 +382,81 @@ def main(
     - 'get_tasks': 获取任务列表 (⑤)
     - 'start': 启动调度器 (⑥)
     - 'get_screenshot': 获取截图 (⑦)
-
-    默认任务顺序: 前往主页 -> 前往实例页 -> 启动调度器 -> 获取资源列表 -> 获取任务列表
     """
     if task_list is None:
         task_list = ["instance", "start", "get_resources", "get_tasks"]
 
     if not wait_for_site_ready(base_url, max_wait_sec=180):
-        return [False, [[False, "0000", f"错误：目标网址 {base_url} 无法访问"]]]
+        err_msg = f"目标网址 {base_url} 无法访问"
+        push_markdown_msg(
+            "Playwright 站点不可达",
+            err_msg,
+            level="error",
+            code="0000",
+            details={"URL": base_url, "任务列表": ", ".join(task_list)},
+        )
+        return [False, [[False, "0000", f"错误：{err_msg}"]]]
 
     task_results = []
+    task_handlers = {
+        "instance": nav_to_instance,
+        "check_update": check_updates,
+        "get_resources": get_resource_list,
+        "get_tasks": get_task_list,
+        "start": start_scheduler,
+        "get_screenshot": get_screenshot,
+    }
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
-
-        current_dir = PROJECT_ROOT
-        auth_json_path = os.path.join(current_dir, "auth.json")
-
-        storage_data = fix_and_load_storage(auth_json_path)
-        if storage_data:
-            print("🔐 正在加载 auth.json 登录凭证...")
-            context = browser.new_context(storage_state=storage_data)
-        else:
-            print("ℹ️ 未在同目录下找到有效 auth.json，使用全新上下文打开...")
-            context = browser.new_context()
-
-        page = context.new_page()
-
         try:
-            print(f"🚀 打开目标页面: {base_url}")
-            page.goto(base_url, timeout=30000)
-            page.wait_for_load_state("domcontentloaded")
-        except Exception as load_err:
-            print(f"🚨 打开网页异常: {load_err}")
-            browser.close()
-            return [False, [[False, "0000", f"页面打开失败: {load_err}"]]]
+            current_dir = PROJECT_ROOT
+            auth_json_path = os.path.join(current_dir, "auth.json")
 
-        # 执行任务列表
-        for task in task_list:
-            task_key = task.lower().strip()
-            print(f"\n--- 📋 执行任务项: [{task_key}] ---")
-
-            if task_key == "instance":
-                success, code, msg = nav_to_instance(page)
-                task_results.append([success, code, msg])
-
-            elif task_key == "check_update":
-                success, code, msg = check_updates(page)
-                task_results.append([success, code, msg])
-
-            elif task_key == "get_resources":
-                success, code, msg = get_resource_list(page)
-                task_results.append([success, code, msg])
-
-            elif task_key == "get_tasks":
-                success, code, msg = get_task_list(page)
-                task_results.append([success, code, msg])
-
-            elif task_key == "start":
-                success, code, msg = start_scheduler(page)
-                task_results.append([success, code, msg])
-
-            elif task_key == "get_screenshot":
-                success, code, msg = get_screenshot(page)
-                task_results.append([success, code, msg])
-
+            storage_data = fix_and_load_storage(auth_json_path)
+            if storage_data:
+                debug_log("🔐 正在加载 auth.json 登录凭证...")
+                context = browser.new_context(storage_state=storage_data)
             else:
-                msg = f"未知的任务简称: {task}"
-                print(f"⚠️ {msg}")
-                task_results.append([False, "0099", msg])
+                debug_log("ℹ️ 未找到有效 auth.json，使用全新上下文打开...")
+                context = browser.new_context()
 
-        if not headless:
-            page.wait_for_timeout(2000)
+            page = context.new_page()
 
-        browser.close()
+            try:
+                logger.info(f"🚀 打开目标页面: {base_url}")
+                page.goto(base_url, timeout=30000)
+                page.wait_for_load_state("domcontentloaded")
+            except Exception as load_err:
+                logger.exception(f"🚨 打开网页异常: {load_err}")
+                push_markdown_msg(
+                    "Playwright 页面打开失败",
+                    f"打开目标页面 `{base_url}` 时发生异常。",
+                    level="error",
+                    code="0000",
+                    exc=load_err,
+                )
+                return [False, [[False, "0000", f"页面打开失败: {load_err}"]]]
+
+            for task in task_list:
+                task_key = str(task).lower().strip()
+                t0 = time.time()
+                logger.info(f"📋 执行 Playwright 任务: [{task_key}]")
+
+                handler = task_handlers.get(task_key)
+                if handler:
+                    success, code, msg = handler(page)
+                else:
+                    success, code, msg = False, "0099", f"未知的任务简称: {task}"
+                    logger.warning(f"⚠️ {msg}")
+
+                task_results.append([success, code, msg])
+                debug_log(f"任务 [{task_key}] 耗时 {time.time() - t0:.2f}s -> success={success}, code={code}, msg={msg}")
+
+            if not headless:
+                page.wait_for_timeout(2000)
+        finally:
+            browser.close()
 
     is_all_success = all(item[0] for item in task_results)
     return [is_all_success, task_results]
