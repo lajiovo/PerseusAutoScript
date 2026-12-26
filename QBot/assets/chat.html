@@ -6,38 +6,198 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <title>Bot 控制台</title>
-    <link rel="stylesheet" href="/bot/assets/chat.css">
+    <title>Perseus Bot 控制台</title>
+    <link rel="stylesheet" href="/bot/assets/style.css">
 </head>
 <body>
     <div id="mainContainer" class="container" style="display:flex;">
-        <div class="sidebar">
+        <!-- 侧边栏会话列表 -->
+        <aside class="sidebar">
             <div class="sidebar-header">
-                <h3>会话列表</h3>
-                <button class="btn-secondary" onclick="fetchTargetLists()">刷新</button>
+                <div>
+                    <h3>会话列表</h3>
+                    <span id="encBadge" class="enc-badge" title="前端与服务端使用动态会话密钥加密传输">🔒 加密通讯中</span>
+                </div>
+                <button class="btn-secondary btn-sm" onclick="fetchTargetLists()">刷新</button>
+            </div>
+            <div class="sidebar-tools">
+                <input type="text" id="chatSearchInput" class="search-input" placeholder="搜索昵称 / 群名 / ID..." oninput="filterChatList()">
+                <div class="filter-tabs">
+                    <button class="filter-tab active" data-filter="all" onclick="setListFilter('all', this)">全部</button>
+                    <button class="filter-tab" data-filter="c2c" onclick="setListFilter('c2c', this)">私聊</button>
+                    <button class="filter-tab" data-filter="group" onclick="setListFilter('group', this)">群聊</button>
+                </div>
             </div>
             <div id="chatList" class="chat-list"></div>
-        </div>
+        </aside>
 
-        <div class="main">
+        <!-- 聊天主窗口 -->
+        <main class="main">
             <div id="chatHeader" class="chat-header">
                 <div class="title-area">
-                    <button class="btn-secondary back-btn" onclick="backToList()">‹ 返回</button>
-                    <span id="chatTitle" class="chat-title-text">请选择会话</span>
+                    <button class="btn-secondary back-btn btn-sm" onclick="backToList()">‹ 返回</button>
+                    <div class="title-stack">
+                        <span id="chatTitle" class="chat-title-text">请选择会话</span>
+                        <span id="aiStatusPill" class="ai-status-pill" style="display:none;"></span>
+                    </div>
                 </div>
                 <div class="header-actions">
-                    <button class="btn-secondary" onclick="refreshCurrentChat()">刷新</button>
-                    <button class="btn-danger" onclick="clearAndExit()">退出</button>
+                    <button id="aiPanelToggleBtn" class="btn-accent btn-sm" onclick="toggleAiDrawer()" style="display:none;">🧠 AI 上下文</button>
+                    <button class="btn-secondary btn-sm" onclick="refreshCurrentChat()">刷新</button>
+                    <button class="btn-danger btn-sm" onclick="clearAndExit()">退出</button>
                 </div>
             </div>
-            <div id="messagesList" class="messages"></div>
+
+            <div id="messagesList" class="messages">
+                <div class="empty-state">
+                    <div class="empty-icon">💬</div>
+                    <div class="empty-title">选择一个私聊或群聊会话</div>
+                    <div class="empty-sub">支持加密通讯、实时消息同步与 AI 上下文 / 提示词在线调校</div>
+                </div>
+            </div>
+
             <div class="input-area">
-                <textarea id="msgInput" placeholder="输入消息 (Enter 发送)..." autocomplete="off" onkeydown="if(event.keyCode===13&&!event.shiftKey){event.preventDefault();sendMsg();}"></textarea>
+                <textarea id="msgInput" placeholder="输入消息 (Enter 发送，Shift+Enter 换行)..." autocomplete="off" onkeydown="if(event.keyCode===13&&!event.shiftKey){event.preventDefault();sendMsg();}"></textarea>
                 <button class="btn-primary" onclick="sendMsg()">发送</button>
             </div>
-        </div>
+        </main>
+
+        <!-- AI 上下文与提示词侧边面板 -->
+        <aside id="aiDrawer" class="ai-drawer">
+            <div class="ai-drawer-header">
+                <div>
+                    <h4>🧠 AI 上下文与提示词</h4>
+                    <div id="aiSessionMeta" class="ai-session-meta">未选择会话</div>
+                </div>
+                <button class="btn-secondary btn-sm" onclick="toggleAiDrawer(false)">关闭</button>
+            </div>
+
+            <div class="ai-tabs">
+                <button class="ai-tab active" data-tab="prompt" onclick="switchAiTab('prompt', this)">人设与提示词</button>
+                <button class="ai-tab" data-tab="context" onclick="switchAiTab('context', this)">上下文与记忆</button>
+            </div>
+
+            <!-- Tab 1: 人设与提示词配置 -->
+            <div id="aiTabPrompt" class="ai-tab-body active">
+                <div class="ai-switch-grid">
+                    <label class="switch-item"><input type="checkbox" id="aiActiveChk"> <span>开启 AI 聊天</span></label>
+                    <label class="switch-item"><input type="checkbox" id="aiSearchChk"> <span>联网搜索</span></label>
+                    <label class="switch-item"><input type="checkbox" id="aiStructChk"> <span>结构化输出</span></label>
+                    <label class="switch-item"><input type="checkbox" id="aiAutoCompressChk"> <span>自动压缩</span></label>
+                    <label class="switch-item"><input type="checkbox" id="aiGreetChk"> <span>主动打招呼</span></label>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>预设人设</label>
+                        <div class="inline-row">
+                            <select id="aiPresetSelect"></select>
+                            <button class="btn-secondary btn-xs" onclick="applyPresetDefault()" title="套用该预设名称并清空自定义覆盖">套用</button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>角色名字</label>
+                        <input type="text" id="aiRoleNameInput" placeholder="例如：小肥鱼">
+                    </div>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>对你的称呼</label>
+                        <input type="text" id="aiUserCallInput" placeholder="留空按昵称">
+                    </div>
+                    <div class="form-group">
+                        <label>当前心情</label>
+                        <input type="text" id="aiMoodInput" placeholder="平静 / 开心">
+                    </div>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>好感度 (0~100)</label>
+                        <input type="number" id="aiAffectionInput" min="0" max="100">
+                    </div>
+                    <div class="form-group">
+                        <label>上下文上限 (条)</label>
+                        <input type="number" id="aiMaxHistoryInput" min="20" max="500">
+                    </div>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>模型线路</label>
+                        <select id="aiModelSelect"></select>
+                    </div>
+                    <div class="form-group">
+                        <label>思考强度</label>
+                        <select id="aiThinkingSelect"></select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>强制场景 (留空为自由日常)</label>
+                    <input type="text" id="aiSceneInput" placeholder="例如：深夜值班室一起看海">
+                </div>
+
+                <div class="form-group">
+                    <label>自定义人设提示词 (留空则使用上方预设描述)</label>
+                    <textarea id="aiCustomPersonaInput" rows="3" placeholder="输入自定义角色设定、语气、背景故事..."></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label>交往背景与相处渊源 (留空则使用预设背景)</label>
+                    <textarea id="aiPersonaBgInput" rows="3" placeholder="描述你们如何认识、共同经历与相处默契..."></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label>人设参考 / 说话示例 (留空则使用预设参考)</label>
+                    <textarea id="aiPersonaRefInput" rows="3" placeholder="输入口癖、语气参考或示例台词..."></textarea>
+                </div>
+
+                <div class="ai-actions-bar">
+                    <button class="btn-primary btn-block" onclick="saveAiConfig()">💾 保存 AI 设置</button>
+                </div>
+
+                <div class="form-group" style="margin-top: 12px;">
+                    <label>实时完整 System Prompt 预览 (只读)</label>
+                    <textarea id="aiSystemPromptPreview" class="code-textarea" rows="7" readonly></textarea>
+                </div>
+            </div>
+
+            <!-- Tab 2: 上下文与记忆 -->
+            <div id="aiTabContext" class="ai-tab-body">
+                <div id="aiUsageCard" class="ai-usage-card">暂无 Token 统计</div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label>过往事件摘要 (history_summary)</label>
+                        <button class="btn-secondary btn-xs" onclick="compressAiContext()">🗜️ 立即压缩</button>
+                    </div>
+                    <textarea id="aiSummaryInput" rows="4" placeholder="暂无摘要..."></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label>长期记忆 (每行一条，可编辑)</label>
+                    <textarea id="aiMemoriesInput" rows="4" placeholder="每行一条长期记忆..."></textarea>
+                </div>
+
+                <div class="ai-actions-bar">
+                    <button class="btn-primary btn-sm" style="flex:1;height:36px;" onclick="saveAiContextMemory()">💾 保存摘要与记忆</button>
+                    <button class="btn-danger btn-sm" onclick="clearAiHistory()">🗑️ 清空上下文</button>
+                </div>
+
+                <div class="form-group" style="margin-top: 12px;">
+                    <div class="label-row">
+                        <label>当前 AI 上下文记录 (<span id="aiHistoryCount">0</span> 条)</label>
+                        <button class="btn-secondary btn-xs" onclick="loadAiContext()">刷新</button>
+                    </div>
+                    <div id="aiHistoryList" class="ai-history-list"></div>
+                </div>
+            </div>
+        </aside>
     </div>
 
+    <!-- 修改昵称模态弹窗 -->
     <div id="renameModal" class="modal-overlay">
         <div class="modal">
             <h4>修改显示昵称</h4>
@@ -49,6 +209,7 @@
         </div>
     </div>
 
-    <script src="/bot/assets/chat.js"></script>
+    <div id="toast" class="toast"></div>
+    <script src="/bot/assets/app.js"></script>
 </body>
 </html>

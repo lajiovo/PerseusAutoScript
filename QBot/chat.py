@@ -9,7 +9,10 @@ import urllib.request
 from datetime import datetime
 from typing import Any
 
-from config import zConfig, zGemini
+from config import chat_api, zConfig
+
+# 兼容别名：指向独立后的 QBot/chat-api
+zGemini = chat_api
 
 _logger = logging.getLogger("QBot.chat")
 
@@ -172,10 +175,11 @@ def parse_ai_reply_markup(
 def _build_error_reply_with_keyboard(err_text: str, error_type: str | None = None) -> dict[str, Any]:
     """针对限额、超时、对话限制等错误构造带重试与切换模型按钮的 msg_type=2 回复"""
     title_map = {
-        "quota_exceeded": "⏳ **对话额度/频率受限**",
+        "quota_exceeded": "⏳ **对话额度/频率受限 (429)**",
         "timeout": "⌛ **请求响应超时**",
         "dialog_restricted": "🚧 **触发对话限制**",
-        "server_busy": "🔄 **服务暂时繁忙**",
+        "empty_response": "🫧 **模型返回空内容**",
+        "server_busy": "🔄 **服务暂时高负载 (503)**",
         "network_error": "📡 **网络连接波动**",
         "auth_error": "🔑 **服务认证异常**",
     }
@@ -674,6 +678,8 @@ class ChatSystem:
                 "preset": "default",
                 "name": default_preset["name"],
                 "custom_persona": "",
+                "background": "",
+                "reference": "",
                 "user_call": "",
                 "memories": [],
             },
@@ -1150,7 +1156,23 @@ class ChatSystem:
                 "error_type": res.get("error_type"),
             }
 
-        new_summary = res.get("summary", prev_summary)
+        prev_summary_clean = str(prev_summary or "").strip()
+        summary_chunk = str(res.get("summary_chunk") or "").strip()
+        if summary_chunk:
+            new_summary = (
+                f"{prev_summary_clean}\n{summary_chunk}"
+                if prev_summary_clean
+                else summary_chunk
+            )
+        else:
+            raw_sum = str(res.get("summary") or "").strip()
+            if prev_summary_clean and raw_sum and not raw_sum.startswith(prev_summary_clean):
+                new_summary = f"{prev_summary_clean}\n{raw_sum}"
+                summary_chunk = raw_sum
+            else:
+                new_summary = raw_sum or prev_summary_clean
+                summary_chunk = raw_sum[len(prev_summary_clean) :].strip() if raw_sum.startswith(prev_summary_clean) else raw_sum
+
         extracted_memories = res.get("new_memories") or []
         usage = res.get("usage")
 
@@ -1179,6 +1201,7 @@ class ChatSystem:
         return {
             "ok": True,
             "summary": new_summary,
+            "summary_chunk": summary_chunk,
             "compressed_count": len(to_compress),
             "remaining_count": len(remaining),
             "new_memories": added_memories,
@@ -1445,6 +1468,10 @@ class ChatSystem:
                 session["history"] = session["history"][-max_hist:]
 
             self._save_session(skey, session)
+            if result.get("auto_recovered"):
+                _logger.info(
+                    f"[ChatSystem] 本轮已通过备用模型自动恢复 | session={skey} | used_model={result.get('used_model')}"
+                )
             _logger.info(
                 f"[ChatSystem] 对话完成 | session={skey} | msg_type={parsed['msg_type']} | has_kb={bool(parsed['keyboard'])} | mood={session['mood']} | aff={session['affection']} | reply_len={len(reply_text)} | history_len={len(session['history'])} | usage={zGemini.format_usage_text(usage)}"
             )
@@ -1748,12 +1775,13 @@ class ChatSystem:
                 if new_mems
                 else "  *(本次未提取到新的长期记忆)*"
             )
+            summary_display = comp_res.get("summary_chunk") or comp_res.get("summary", "")
             content = (
-                "🗜️ **【上下文压缩完成】**\n"
+                "🗜️ **【上下文压缩完成（已追加到摘要）】**\n"
                 f"• 已压缩记录：`{comp_res.get('compressed_count', 0)}` 条 | 保留近期记录：`{comp_res.get('remaining_count', 0)}` 条\n"
                 f"• 本次 Token 消耗：`{zGemini.format_usage_text(comp_res.get('usage'))}`\n"
                 f"• 新提取的长期记忆（{len(new_mems)} 条）：\n{mem_block}\n"
-                f"• 最新摘要：\n> {comp_res.get('summary', '')}"
+                f"• 本次追加摘要：\n> {summary_display}"
             )
             return _format_md(content, [[("🧠记忆列表", "#chat memory list"), ("📊聊天状态", "#chat status")]])
 
@@ -2253,21 +2281,26 @@ class ChatSystem:
     ) -> dict:
         action = p_args[0].lower() if p_args else "list"
         persona = session["persona"]
+        presets_map = zGemini.get_preset_personas() if hasattr(zGemini, "get_preset_personas") else zGemini.PRESET_PERSONAS
 
         if action in ("list", "ls", "列表"):
             lines = ["🎭 **【预设人设列表】**"]
             btn_row = []
-            for key, info in zGemini.PRESET_PERSONAS.items():
+            for key, info in presets_map.items():
                 mark = (
                     " ✅"
                     if (not persona.get("custom_persona") and persona.get("preset") == key)
                     else ""
                 )
                 lines.append(f"• `{key}` - **{info['name']}**（{info['title']}）{mark}")
-                btn_row.append((info["name"], f"#chat persona use {key}"))
+                if len(btn_row) < 6:
+                    btn_row.append((info["name"], f"#chat persona use {key}"))
             lines.append("")
             lines.append("💡 **自定义指令：**")
             lines.append("• `#chat persona use <预设名>` - 切换预设")
+            lines.append("• `#chat persona ref [预设名]` - 查看交往背景与人设参考")
+            lines.append("• `#chat persona bg set <内容>` - 自定义交往背景")
+            lines.append("• `#chat persona ref set <内容>` - 自定义人设参考")
             lines.append("• `#chat persona set <人设描述>` - 自定义人设")
             lines.append("• `#chat persona name <角色名>` - 修改角色名字")
             lines.append("• `#chat persona call <称呼>` - 设置对你的称呼")
@@ -2276,20 +2309,66 @@ class ChatSystem:
                 kb.append(btn_row[3:6])
             return _format_md("\n".join(lines), kb)
 
+        if action in ("bg", "background", "背景"):
+            sub_bg = p_args[1].lower() if len(p_args) > 1 else ""
+            if sub_bg == "set":
+                bg_val = " ".join(p_args[2:]).strip()
+                if not bg_val:
+                    return _format_md("⚠️ 请提供交往背景内容，例：`#chat persona bg set 你们是大学同班同学，经常一起熬夜打游戏`")
+                persona["background"] = bg_val[:800]
+                self._save_session(skey, session)
+                return _format_md(f"✅ **已保存自定义交往背景！**\n> {persona['background']}")
+            if sub_bg in ("clear", "reset", "清空"):
+                persona["background"] = ""
+                self._save_session(skey, session)
+                return _format_md("✅ 已清空自定义交往背景（将恢复使用预设背景）。")
+            target_key = persona.get("preset", "default")
+            info = presets_map.get(target_key) or presets_map.get("default") or {}
+            cur_bg = persona.get("background") or info.get("background") or "（暂无交往背景）"
+            return _format_md(f"💞 **【当前交往背景：{persona.get('name', target_key)}】**\n> {cur_bg}")
+
+        if action in ("ref", "reference", "参考"):
+            sub_ref = p_args[1].lower() if len(p_args) > 1 else ""
+            if sub_ref == "set":
+                ref_val = " ".join(p_args[2:]).strip()
+                if not ref_val:
+                    return _format_md("⚠️ 请提供人设参考内容，例：`#chat persona ref set 口癖是句尾加喵`")
+                persona["reference"] = ref_val[:600]
+                self._save_session(skey, session)
+                return _format_md(f"✅ **已保存自定义人设参考！**\n> {persona['reference']}")
+            if sub_ref in ("clear", "reset", "清空"):
+                persona["reference"] = ""
+                self._save_session(skey, session)
+                return _format_md("✅ 已清空自定义人设参考（将恢复使用预设参考）。")
+
+            target_key = sub_ref if sub_ref in presets_map else persona.get("preset", "default")
+            info = presets_map.get(target_key) or presets_map.get("default") or {}
+            bg_txt = (persona.get("background") if not sub_ref and persona.get("background") else info.get("background")) or "（暂无预设背景）"
+            ref_txt = (persona.get("reference") if not sub_ref and persona.get("reference") else info.get("reference")) or "（暂无预设参考）"
+            return _format_md(
+                f"📖 **【人设参考：{info.get('name', target_key)}（{info.get('title', target_key)}）】**\n"
+                f"{info.get('persona', '')}\n\n"
+                f"💞 **交往背景：**\n> {bg_txt}\n\n"
+                f"💬 **说话风格与例句参考：**\n> {ref_txt}"
+            )
+
         if action in ("use", "select", "切换"):
             key = p_args[1].lower() if len(p_args) > 1 else ""
-            if key not in zGemini.PRESET_PERSONAS:
+            if key not in presets_map:
                 return _format_md(
-                    f"⚠️ 未找到预设人设 `{key}`，可选：`{', '.join(zGemini.PRESET_PERSONAS.keys())}`"
+                    f"⚠️ 未找到预设人设 `{key}`，可选：`{', '.join(presets_map.keys())}`"
                 )
-            info = zGemini.PRESET_PERSONAS[key]
+            info = presets_map[key]
             persona["preset"] = key
             persona["name"] = info["name"]
             persona["custom_persona"] = ""
+            persona["background"] = ""
+            persona["reference"] = ""
             self._save_session(skey, session)
             _logger.info(f"[ChatSystem] 切换预设人设 | session={skey} | preset={key}")
+            ref_hint = f"\n📖 **人设参考**：\n> {info.get('reference')}" if info.get("reference") else ""
             return _format_md(
-                f"✅ 已切换人设为 **{info['name']}**（{info['title']}）！",
+                f"✅ 已切换人设为 **{info['name']}**（{info['title']}）！{ref_hint}",
                 [[("📊聊天状态", "#chat status"), ("🚀开启聊天", "#chat start")]],
             )
 

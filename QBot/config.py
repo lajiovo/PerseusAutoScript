@@ -378,12 +378,21 @@ if sys.stderr is None:
 
 # 获取上一级目录路径
 parent_dir = Path(__file__).resolve().parent.parent / "main"
+if str(parent_dir) not in sys.path:
+    sys.path.insert(0, str(parent_dir))
 
-def load_module_from_parent(module_name: str):
-    """动态加载上级目录中的 Python 模块"""
-    file_path = parent_dir / f"{module_name}.py"
-    if not file_path.exists():
-        raise FileNotFoundError(f"未找到模块文件: {file_path}")
+
+def load_module_from_parent(module_name: str, candidate_rel_paths: list[str] | None = None):
+    """动态加载上级目录中的 Python 模块（兼容迁移后的 core/integrations 子目录结构）"""
+    candidates = candidate_rel_paths or [f"{module_name}.py"]
+    file_path = None
+    for rel in candidates:
+        p = parent_dir / rel
+        if p.exists():
+            file_path = p
+            break
+    if file_path is None:
+        raise FileNotFoundError(f"未找到模块文件: {parent_dir / candidates[0]}")
 
     spec = importlib.util.spec_from_file_location(module_name, str(file_path))
     module = importlib.util.module_from_spec(spec)
@@ -393,10 +402,32 @@ def load_module_from_parent(module_name: str):
     return module
 
 
-# 自动按依赖顺序加载上级目录的模块
-zConfig = load_module_from_parent("zConfig")
-zGemini = load_module_from_parent("zGemini")
-zPath = load_module_from_parent("zPath")
+def load_chat_api_package():
+    """加载 QBot/chat-api 聊天接口包"""
+    pkg_dir = current_dir / "chat-api"
+    init_path = pkg_dir / "__init__.py"
+    if not init_path.exists():
+        raise FileNotFoundError(f"未找到聊天接口包: {init_path}")
+
+    pkg_name = "qbot_chat_api"
+    spec = importlib.util.spec_from_file_location(
+        pkg_name,
+        str(init_path),
+        submodule_search_locations=[str(pkg_dir)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# 自动按依赖顺序加载上级目录的模块（支持迁移后的 main/core 与 main/integrations）
+zConfig = load_module_from_parent("zConfig", ["core/xConfig.py", "zConfig.py"])
+zPath = load_module_from_parent("zPath", ["core/xPath.py", "zPath.py"])
+xGemini = load_module_from_parent("xGemini", ["integrations/xGemini.py", "zGemini.py"])
+# 聊天接口已独立至 QBot/chat-api，同时保留 zGemini 兼容别名
+chat_api = load_chat_api_package()
+zGemini = chat_api
 
 # 修复：Python 内置 logging 模块正确方法为 getLogger()，而非 get_logger()
 _log = logging.getLogger(__name__)
